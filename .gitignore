@@ -1,0 +1,8 @@
+.venv/
+.env
+__pycache__/
+*.py[cod]
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+ingestion/*.sqlite
