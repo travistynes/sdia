@@ -49,6 +49,17 @@ def test_index_page_is_served(client):
     assert "/static/app.js" in response.text
 
 
+def test_frontend_assets_disable_caching(client):
+    index = client.get("/")
+    assert index.headers["cache-control"] == "no-store, max-age=0"
+    assert "/static/app.js?v=" in index.text
+    assert "/static/styles.css?v=" in index.text
+
+    script = client.get("/static/app.js")
+    assert script.status_code == 200
+    assert script.headers["cache-control"] == "no-store, max-age=0"
+
+
 def test_static_assets_are_served(client):
     js = client.get("/static/app.js")
     css = client.get("/static/styles.css")
@@ -207,6 +218,9 @@ def test_compare_two_equal_weight_baskets(client):
         (161.051 / 100.0 - 1.0) + (55.20404 / 50.0 - 1.0)
     ) / 2.0 * 100.0
     assert tech["metrics"]["total_return_pct"] == pytest.approx(expected_tech, abs=1e-5)
+    assert tech["metrics"]["final_growth_of_10000"] == pytest.approx(
+        10_000.0 * (1.0 + expected_tech / 100.0), abs=0.01
+    )
     assert tech["metrics"]["max_drawdown_pct"] is not None
     assert tech["weight_summary"]["included_count"] == 2
 

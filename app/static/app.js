@@ -145,9 +145,14 @@ function fmtPct(value, digits = 2) {
   return `${sign}${value.toFixed(digits)}%`;
 }
 
+function fmtMoney(value) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `$${nf.format(Math.round(value))}`;
+}
+
 function fmtDisplayValue(value, mode = state.mode) {
   if (value == null || !Number.isFinite(value)) return "—";
-  if (mode === "growth_10k") return `$${nf.format(Math.round(value))}`;
+  if (mode === "growth_10k") return fmtMoney(value);
   if (mode === "base_100") return nf2.format(value);
   return fmtPct(value);
 }
@@ -814,6 +819,13 @@ function renderMetricCards() {
         )}</p>
         <dl class="metric-mini">
           <div>
+            <dt>Growth of $10,000</dt>
+            <dd
+              class="metric-dollar"
+              title="Final value of $10,000 invested at the basket's effective start date"
+            >${fmtMoney(metrics.final_growth_of_10000)}</dd>
+          </div>
+          <div>
             <dt>CAGR</dt>
             <dd title="Annualized return over the basket's effective window">
               ${metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)}
@@ -907,7 +919,7 @@ function onLegendClick(event) {
 function renderMetricsTable() {
   const result = state.result;
   if (!result) {
-    dom.metricsBody.innerHTML = `<tr><td colspan="9" class="table-empty">${
+    dom.metricsBody.innerHTML = `<tr><td colspan="10" class="table-empty">${
       state.activeIds.size === 0
         ? "Select baskets to see their metrics."
         : "No metrics available for the current selection."
@@ -937,6 +949,10 @@ function renderMetricsTable() {
         <td>${formatDate(metrics.start_date)}</td>
         <td>${formatDate(metrics.end_date)}</td>
         <td class="num ${totalClass}">${fmtPct(metrics.total_return_pct)}</td>
+        <td
+          class="num growth-value"
+          title="Final value of $10,000 invested at the basket's effective start date"
+        >${fmtMoney(metrics.final_growth_of_10000)}</td>
         <td class="num">${
           metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)
         }</td>
@@ -950,13 +966,13 @@ function renderMetricsTable() {
     rows.push(`
       <tr>
         <td><span class="name-cell"><span>${escapeHtml(error.name)}</span></span></td>
-        <td colspan="8" class="table-error">${escapeHtml(error.message)}</td>
+        <td colspan="9" class="table-error">${escapeHtml(error.message)}</td>
       </tr>`);
   });
 
   dom.metricsBody.innerHTML = rows.length
     ? rows.join("")
-    : `<tr><td colspan="9" class="table-empty">No metrics available for this range.</td></tr>`;
+    : `<tr><td colspan="10" class="table-empty">No metrics available for this range.</td></tr>`;
 }
 
 function updateChartSubtitle() {

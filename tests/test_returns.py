@@ -56,6 +56,7 @@ def test_equal_weight_total_return_and_series():
     assert result.metrics["end_date"] == D2
     assert result.metrics["trading_days"] == 3
     assert result.metrics["total_return_pct"] == pytest.approx(50.0)
+    assert result.metrics["final_growth_of_10000"] == pytest.approx(15_000.0)
     assert result.display_values.tolist() == pytest.approx([0.0, 25.0, 50.0])
     assert result.weight_summary["included_count"] == 2
     assert result.weight_summary["equal_weight_pct"] == pytest.approx(50.0)
@@ -69,6 +70,7 @@ def test_custom_weights_are_normalized():
     )
 
     assert result.metrics["total_return_pct"] == pytest.approx(75.0)
+    assert result.metrics["final_growth_of_10000"] == pytest.approx(17_500.0)
     weights = {item["ticker"]: item["weight"] for item in result.constituents}
     assert weights["AAA"] == pytest.approx(0.75)
     assert weights["BBB"] == pytest.approx(0.25)

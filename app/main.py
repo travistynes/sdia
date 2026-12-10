@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -174,6 +174,15 @@ def create_app(
     )
     app.state.db = db
     app.state.store = store
+
+    @app.middleware("http")
+    async def _disable_frontend_caching(request: Request, call_next):  # type: ignore[no-untyped-def]
+        """Always revalidate the HTML/CSS/JS so UI updates are not served stale."""
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     @app.exception_handler(DatabaseError)
     async def _database_error(_request, exc: DatabaseError):  # type: ignore[no-untyped-def]

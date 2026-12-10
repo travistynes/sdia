@@ -28,8 +28,9 @@ Basket Lab lets you:
   index across an interactive multi-series chart.
 - Hover for exact dates/values, toggle series from the legend, and download the
   aligned series as CSV.
-- Review total return, CAGR, max drawdown (with peak/trough dates), trading days,
-  and explicit calculation notes per basket.
+- Review total return, final value of a $10,000 investment, CAGR, max drawdown
+  (with peak/trough dates), trading days, and explicit calculation notes per
+  basket.
 - Save baskets between sessions in `app/data/baskets.json` (created on first run
   with three sample baskets).
 

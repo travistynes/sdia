@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261210a" />
   </head>
   <body>
     <header class="app-header">
@@ -147,6 +147,13 @@
                     <th scope="col">Start</th>
                     <th scope="col">End</th>
                     <th scope="col" class="num">Total return</th>
+                    <th
+                      scope="col"
+                      class="num"
+                      title="Final value of $10,000 invested at the basket's effective start date"
+                    >
+                      Growth of $10,000
+                    </th>
                     <th scope="col" class="num">CAGR</th>
                     <th scope="col" class="num">Max drawdown</th>
                     <th scope="col" class="num">Days</th>
@@ -155,7 +162,7 @@
                 </thead>
                 <tbody id="metrics-tbody">
                   <tr>
-                    <td colspan="9" class="table-empty">No comparison loaded yet.</td>
+                    <td colspan="10" class="table-empty">No comparison loaded yet.</td>
                   </tr>
                 </tbody>
               </table>
@@ -260,6 +267,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=20261210a"></script>
   </body>
 </html>

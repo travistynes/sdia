@@ -748,8 +748,8 @@ button:focus-visible {
 
 .metric-mini {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
   margin-top: 11px;
   padding-top: 9px;
   border-top: 1px solid var(--border);
@@ -768,6 +768,12 @@ button:focus-visible {
   font-size: 13px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+.metric-mini dd.metric-dollar {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .metric-foot {
@@ -1082,13 +1088,13 @@ button:focus-visible {
 
 .metrics-table {
   width: 100%;
-  min-width: 880px;
+  min-width: 1000px;
   border-collapse: collapse;
   font-size: 12.5px;
 }
 
 .metrics-table th {
-  padding: 9px 11px;
+  padding: 9px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--muted);
@@ -1101,7 +1107,7 @@ button:focus-visible {
 }
 
 .metrics-table td {
-  padding: 10px 11px;
+  padding: 10px 8px;
   border-bottom: 1px solid #eef2f7;
   color: var(--ink-2);
   vertical-align: middle;
@@ -1119,6 +1125,11 @@ button:focus-visible {
 
 .metrics-table .num {
   text-align: right;
+}
+
+.metrics-table .growth-value {
+  color: var(--ink);
+  font-weight: 650;
 }
 
 .metrics-table .name-cell {
