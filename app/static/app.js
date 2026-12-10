@@ -17,7 +17,6 @@ const PALETTE = [
 ];
 const MAX_COMPARE = 10;
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SEARCH_LIMIT = 60;
 
 /* ------------------------------------------------------------------ */
 /* DOM                                                                 */
@@ -1545,23 +1544,22 @@ function renderSearchResults() {
     return a.ticker.localeCompare(b.ticker);
   });
 
-  const shown = matches.slice(0, SEARCH_LIMIT);
   if (query || sector) {
     dom.searchCount.textContent = `${nf.format(matches.length)} match${
       matches.length === 1 ? "" : "es"
-    }${matches.length > shown.length ? ` · showing first ${SEARCH_LIMIT}` : ""}`;
-  } else {
-    dom.searchCount.textContent = `Browse ${nf.format(matches.length)} available tickers${
-      matches.length > shown.length ? ` · showing first ${SEARCH_LIMIT}` : ""
     }`;
+  } else {
+    dom.searchCount.textContent = `Browse all ${nf.format(
+      matches.length
+    )} available tickers`;
   }
 
-  if (shown.length === 0) {
+  if (matches.length === 0) {
     dom.searchResults.innerHTML = `<div class="search-empty">No matching tickers. Try another search or sector filter.</div>`;
     return;
   }
 
-  dom.searchResults.innerHTML = shown
+  dom.searchResults.innerHTML = matches
     .map((ticker) => {
       const added = selected.has(ticker.ticker);
       const partial = ticker.partial
