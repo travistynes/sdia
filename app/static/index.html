@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Build custom stock baskets from stocks.sqlite and compare adjusted-close cumulative returns."
+    />
+    <title>Basket Lab · Custom index comparisons</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">BL</div>
+          <div class="brand-text">
+            <h1>Basket Lab</h1>
+            <p>Custom index comparisons from <code>stocks.sqlite</code></p>
+          </div>
+        </div>
+        <div class="header-meta">
+          <span class="pill" id="dataset-badge">Loading dataset…</span>
+          <span class="pill pill-quiet">adj_close · total return</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="page">
+      <section class="control-card card" aria-label="Comparison controls">
+        <div class="control-field">
+          <span class="field-label">Quick range</span>
+          <div class="presets" id="presets" role="group" aria-label="Date range presets">
+            <button type="button" data-preset="1y">1Y</button>
+            <button type="button" data-preset="3y">3Y</button>
+            <button type="button" data-preset="5y">5Y</button>
+            <button type="button" data-preset="10y">10Y</button>
+            <button type="button" data-preset="max">Max</button>
+          </div>
+        </div>
+
+        <div class="control-field">
+          <span class="field-label">Date range</span>
+          <div class="date-range">
+            <label class="sr-only" for="start-date">Start date</label>
+            <input type="date" id="start-date" />
+            <span class="date-sep" aria-hidden="true">→</span>
+            <label class="sr-only" for="end-date">End date</label>
+            <input type="date" id="end-date" />
+          </div>
+        </div>
+
+        <div class="control-field">
+          <label class="field-label" for="mode-select">Display</label>
+          <select id="mode-select">
+            <option value="pct">% return (starts at 0%)</option>
+            <option value="growth_10k">Growth of $10,000</option>
+            <option value="base_100">Base 100</option>
+          </select>
+        </div>
+
+        <div class="control-field control-field-grow">
+          <span class="field-label">Selected window</span>
+          <span class="range-note" id="range-note">—</span>
+        </div>
+
+        <button type="button" class="primary" id="apply-btn">Update comparison</button>
+      </section>
+
+      <div class="workspace">
+        <aside class="card panel baskets-panel" aria-labelledby="baskets-heading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="baskets-heading">Index baskets</h2>
+              <p class="subtle">Check the ones to compare</p>
+            </div>
+            <button type="button" class="secondary small" id="new-basket-btn">+ New</button>
+          </div>
+          <div class="basket-list" id="basket-list"></div>
+          <p class="panel-tip">
+            Tip: duplicate a basket, then exclude a holding such as AAPL to see its
+            contribution to the comparison.
+          </p>
+        </aside>
+
+        <div class="results">
+          <div class="alert-stack" id="global-alert" aria-live="polite"></div>
+
+          <section class="card panel" aria-labelledby="metrics-heading">
+            <div class="panel-heading">
+              <div>
+                <h2 id="metrics-heading">Summary metrics</h2>
+                <p class="subtle" id="metrics-note">Per-basket return, CAGR, and drawdown</p>
+              </div>
+            </div>
+            <div class="metric-grid" id="metric-cards"></div>
+          </section>
+
+          <section class="card panel chart-panel" id="chart-panel" aria-labelledby="chart-heading">
+            <div class="chart-head">
+              <div>
+                <h2 id="chart-heading">Cumulative comparison</h2>
+                <p class="subtle" id="chart-subtitle">Waiting for data…</p>
+              </div>
+              <div class="chart-tools">
+                <button type="button" class="link-btn" id="show-all-btn" hidden>
+                  Show all
+                </button>
+                <button type="button" class="secondary small" id="download-csv" disabled>
+                  Download CSV
+                </button>
+              </div>
+            </div>
+            <div class="legend" id="legend" aria-label="Chart legend"></div>
+            <div class="chart-wrap" id="chart-wrap">
+              <svg
+                id="chart"
+                role="img"
+                aria-label="Cumulative basket return comparison chart"
+              ></svg>
+              <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+              <div class="chart-empty" id="chart-empty" hidden></div>
+            </div>
+            <p class="disclaimer">
+              Dataset-derived basket returns using split/dividend-adjusted closes
+              (<code>adj_close</code>). These are not official benchmark indices. Missing
+              prices are carried forward; unusable tickers are excluded and weights are
+              re-normalized.
+            </p>
+          </section>
+
+          <section class="card panel detail-panel" aria-labelledby="detail-heading">
+            <div class="panel-heading">
+              <div>
+                <h2 id="detail-heading">Metrics detail</h2>
+                <p class="subtle">Window used, constituents, and calculation notes</p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="metrics-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Basket</th>
+                    <th scope="col">Constituents</th>
+                    <th scope="col">Start</th>
+                    <th scope="col">End</th>
+                    <th scope="col" class="num">Total return</th>
+                    <th scope="col" class="num">CAGR</th>
+                    <th scope="col" class="num">Max drawdown</th>
+                    <th scope="col" class="num">Days</th>
+                    <th scope="col">Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="metrics-tbody">
+                  <tr>
+                    <td colspan="9" class="table-empty">No comparison loaded yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-title">
+      <form id="editor-form" class="editor-form" novalidate>
+        <header class="editor-header">
+          <div>
+            <h2 id="editor-title">New index basket</h2>
+            <p class="subtle">
+              Name the basket, choose a weighting mode, and add stocks from the dataset.
+            </p>
+          </div>
+          <button type="button" class="icon-btn" id="editor-close" aria-label="Close editor">
+            ×
+          </button>
+        </header>
+
+        <div class="editor-body">
+          <div class="editor-column">
+            <div class="form-grid">
+              <label class="field">
+                <span class="field-label">Basket name</span>
+                <input id="editor-name" maxlength="80" autocomplete="off" required />
+              </label>
+              <div class="field">
+                <span class="field-label">Series color</span>
+                <div class="swatches" id="color-swatches" role="group" aria-label="Series color"></div>
+              </div>
+            </div>
+
+            <fieldset class="weighting-group">
+              <legend>Weighting</legend>
+              <label class="weighting-option">
+                <input type="radio" name="weighting" value="equal" />
+                <span>
+                  <strong>Equal weight</strong>
+                  <small>Every included stock gets the same share.</small>
+                </span>
+              </label>
+              <label class="weighting-option">
+                <input type="radio" name="weighting" value="custom" />
+                <span>
+                  <strong>Custom weights</strong>
+                  <small>Enter relative weights; they are normalized to 100%.</small>
+                </span>
+              </label>
+            </fieldset>
+
+            <div class="search-block">
+              <label class="field">
+                <span class="field-label">Add stocks</span>
+                <input
+                  type="search"
+                  id="ticker-search"
+                  placeholder="Search ticker, company, or sector…"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="field sector-field">
+                <span class="field-label">Sector filter</span>
+                <select id="sector-filter">
+                  <option value="">All sectors</option>
+                </select>
+              </label>
+              <p class="search-count" id="search-count"></p>
+              <div
+                class="search-results"
+                id="search-results"
+                role="listbox"
+                aria-label="Ticker search results"
+              ></div>
+            </div>
+          </div>
+
+          <div class="editor-column">
+            <div class="selected-heading">
+              <h3>Constituents <span class="count-badge" id="selected-count">0</span></h3>
+              <button type="button" class="link-btn" id="clear-tickers">Clear all</button>
+            </div>
+            <div class="selected-list" id="selected-list"></div>
+            <div class="weight-summary" id="weight-summary"></div>
+          </div>
+        </div>
+
+        <footer class="editor-footer">
+          <button type="button" class="danger ghost" id="editor-delete" hidden>
+            Delete basket
+          </button>
+          <span class="spacer"></span>
+          <button type="button" class="secondary" id="editor-cancel">Cancel</button>
+          <button type="submit" class="primary" id="editor-save">Save basket</button>
+        </footer>
+        <p class="form-error" id="editor-error" role="alert" hidden></p>
+      </form>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

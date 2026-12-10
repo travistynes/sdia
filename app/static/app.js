@@ -1,0 +1,1876 @@
+"use strict";
+
+/* ------------------------------------------------------------------ */
+/* Constants                                                           */
+/* ------------------------------------------------------------------ */
+const PALETTE = [
+  "#2563eb",
+  "#dc2626",
+  "#059669",
+  "#d97706",
+  "#7c3aed",
+  "#db2777",
+  "#0891b2",
+  "#65a30d",
+  "#ea580c",
+  "#4f46e5",
+];
+const MAX_COMPARE = 10;
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SEARCH_LIMIT = 60;
+
+/* ------------------------------------------------------------------ */
+/* DOM                                                                 */
+/* ------------------------------------------------------------------ */
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const dom = {
+  datasetBadge: $("#dataset-badge"),
+  presets: $("#presets"),
+  start: $("#start-date"),
+  end: $("#end-date"),
+  mode: $("#mode-select"),
+  rangeNote: $("#range-note"),
+  apply: $("#apply-btn"),
+  newBasket: $("#new-basket-btn"),
+  basketList: $("#basket-list"),
+  globalAlert: $("#global-alert"),
+  metricCards: $("#metric-cards"),
+  metricsNote: $("#metrics-note"),
+  chartPanel: $("#chart-panel"),
+  chartSubtitle: $("#chart-subtitle"),
+  chartWrap: $("#chart-wrap"),
+  chart: $("#chart"),
+  chartEmpty: $("#chart-empty"),
+  chartTooltip: $("#chart-tooltip"),
+  legend: $("#legend"),
+  showAll: $("#show-all-btn"),
+  download: $("#download-csv"),
+  metricsBody: $("#metrics-tbody"),
+  dialog: $("#editor-dialog"),
+  form: $("#editor-form"),
+  editorTitle: $("#editor-title"),
+  editorClose: $("#editor-close"),
+  editorName: $("#editor-name"),
+  editorError: $("#editor-error"),
+  editorDelete: $("#editor-delete"),
+  editorCancel: $("#editor-cancel"),
+  editorSave: $("#editor-save"),
+  search: $("#ticker-search"),
+  sector: $("#sector-filter"),
+  searchCount: $("#search-count"),
+  searchResults: $("#search-results"),
+  selectedList: $("#selected-list"),
+  selectedCount: $("#selected-count"),
+  clearTickers: $("#clear-tickers"),
+  weightSummary: $("#weight-summary"),
+  swatches: $("#color-swatches"),
+  toast: $("#toast"),
+};
+
+/* ------------------------------------------------------------------ */
+/* State                                                               */
+/* ------------------------------------------------------------------ */
+const state = {
+  meta: null,
+  tickers: [],
+  sectors: [],
+  baskets: [],
+  activeIds: new Set(),
+  hiddenIds: new Set(),
+  range: { start: null, end: null },
+  mode: "pct",
+  result: null,
+  requestSeq: 0,
+  loading: false,
+  uiError: null,
+  editor: null,
+  chartGeometry: null,
+  hoverIndex: null,
+  refreshTimer: null,
+  toastTimer: null,
+};
+
+/* ------------------------------------------------------------------ */
+/* Formatting                                                          */
+/* ------------------------------------------------------------------ */
+const nf = new Intl.NumberFormat("en-US");
+const nf2 = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const fmtLongDate = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const fmtDayDate = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const fmtMonthYear = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const fmtYear = new Intl.DateTimeFormat("en-US", {
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+function parseIso(iso) {
+  return new Date(`${iso}T00:00:00Z`);
+}
+
+function toIso(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function formatDate(iso, short = false) {
+  if (!iso) return "—";
+  return (short ? fmtMonthYear : fmtLongDate).format(parseIso(iso));
+}
+
+function formatWeightNumber(value) {
+  if (!Number.isFinite(value)) return "0";
+  return String(Math.round(value * 10000) / 10000);
+}
+
+function fmtPct(value, digits = 2) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(digits)}%`;
+}
+
+function fmtDisplayValue(value, mode = state.mode) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if (mode === "growth_10k") return `$${nf.format(Math.round(value))}`;
+  if (mode === "base_100") return nf2.format(value);
+  return fmtPct(value);
+}
+
+function compactNumber(value) {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (abs >= 1_000) {
+    return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return `${Math.round(value)}`;
+}
+
+function fmtAxisValue(value, mode, step) {
+  if (mode === "growth_10k") return `$${compactNumber(value)}`;
+  if (mode === "base_100") return value.toFixed(step < 1 ? 1 : 0);
+  return `${value.toFixed(step < 1 ? 1 : 0)}%`;
+}
+
+function displayReturn(value, mode) {
+  if (value == null) return null;
+  if (mode === "pct") return value;
+  const base = mode === "growth_10k" ? 10000 : 100;
+  return (value / base - 1) * 100;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(
+    /[&<>"']/g,
+    (char) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[char]
+  );
+}
+
+function colorOf(basket) {
+  if (basket && typeof basket.color === "string" && /^#[0-9a-f]{6}$/i.test(basket.color)) {
+    return basket.color;
+  }
+  const index = state.baskets.findIndex((item) => item.id === basket?.id);
+  return PALETTE[(index < 0 ? 0 : index) % PALETTE.length];
+}
+
+/* ------------------------------------------------------------------ */
+/* API                                                                 */
+/* ------------------------------------------------------------------ */
+function normalizeDetail(detail) {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item.msg === "string") {
+          const where = Array.isArray(item.loc) ? item.loc.slice(1).join(".") : "";
+          return where ? `${where}: ${item.msg}` : item.msg;
+        }
+        return JSON.stringify(item);
+      })
+      .join("; ");
+  }
+  return detail ? JSON.stringify(detail) : "";
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  if (!response.ok) {
+    let message = `Request failed (${response.status}).`;
+    try {
+      const body = await response.json();
+      message = normalizeDetail(body.detail) || message;
+    } catch {
+      /* keep fallback */
+    }
+    throw new Error(message);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+/* ------------------------------------------------------------------ */
+/* Date helpers                                                        */
+/* ------------------------------------------------------------------ */
+function shiftYears(iso, years) {
+  const date = parseIso(iso);
+  const month = date.getUTCMonth();
+  const target = new Date(
+    Date.UTC(date.getUTCFullYear() - years, month, date.getUTCDate())
+  );
+  if (target.getUTCMonth() !== month) target.setUTCDate(0);
+  return toIso(target);
+}
+
+function clampIso(iso, min, max) {
+  if (!iso) return min;
+  if (iso < min) return min;
+  if (iso > max) return max;
+  return iso;
+}
+
+function presetRange(preset) {
+  if (!state.meta) return { start: state.range.start, end: state.range.end };
+  const min = state.meta.date_min;
+  const max = state.meta.date_max;
+  if (preset === "max") return { start: min, end: max };
+  const years = { "1y": 1, "3y": 3, "5y": 5, "10y": 10 }[preset];
+  const end = clampIso(state.range.end || max, min, max);
+  const start = clampIso(shiftYears(end, years), min, max);
+  return { start, end };
+}
+
+/* ------------------------------------------------------------------ */
+/* Init                                                                */
+/* ------------------------------------------------------------------ */
+(async function init() {
+  bindEvents();
+  renderBasketList();
+  renderAll();
+
+  try {
+    const [meta, basketData] = await Promise.all([
+      api("/api/meta"),
+      api("/api/baskets"),
+    ]);
+    state.meta = meta;
+    state.tickers = meta.tickers || [];
+    state.sectors = [...new Set(state.tickers.map((ticker) => ticker.sector))]
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    state.baskets = basketData.baskets || [];
+
+    dom.datasetBadge.textContent = `${meta.database} · ${meta.ticker_count} tickers · ${formatDate(
+      meta.date_min
+    )} – ${formatDate(meta.date_max)}`;
+    dom.datasetBadge.title = `${nf.format(meta.price_rows)} adjusted-close rows. Coverage: ${meta.date_min} to ${meta.date_max}.`;
+
+    dom.start.min = meta.date_min;
+    dom.start.max = meta.date_max;
+    dom.end.min = meta.date_min;
+    dom.end.max = meta.date_max;
+
+    const defaultEnd = meta.date_max;
+    const defaultStart = clampIso(shiftYears(defaultEnd, 5), meta.date_min, meta.date_max);
+    state.range = { start: defaultStart, end: defaultEnd };
+    dom.start.value = defaultStart;
+    dom.end.value = defaultEnd;
+
+    renderSectorOptions();
+    state.activeIds = new Set(state.baskets.slice(0, 3).map((basket) => basket.id));
+    renderBasketList();
+    updatePresetState();
+    updateRangeNote();
+
+    if (state.activeIds.size > 0) {
+      await refresh();
+    } else {
+      renderAll();
+    }
+  } catch (error) {
+    dom.datasetBadge.textContent = "Dataset unavailable";
+    state.uiError = error.message;
+    renderAll();
+  }
+})();
+
+/* ------------------------------------------------------------------ */
+/* Events                                                              */
+/* ------------------------------------------------------------------ */
+function bindEvents() {
+  dom.presets.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-preset]");
+    if (!button) return;
+    applyPreset(button.dataset.preset);
+  });
+
+  dom.start.addEventListener("change", onDateInput);
+  dom.end.addEventListener("change", onDateInput);
+  dom.mode.addEventListener("change", () => {
+    state.mode = dom.mode.value;
+    scheduleRefresh(0);
+  });
+  dom.apply.addEventListener("click", () => {
+    onDateInput();
+    if (state.uiError) {
+      renderAll();
+      return;
+    }
+    cancelScheduledRefresh();
+    refresh();
+  });
+
+  dom.newBasket.addEventListener("click", () => openEditor(null));
+  dom.basketList.addEventListener("change", onBasketListChange);
+  dom.basketList.addEventListener("click", onBasketListClick);
+
+  dom.legend.addEventListener("click", onLegendClick);
+  dom.showAll.addEventListener("click", () => {
+    state.hiddenIds.clear();
+    renderLegend();
+    drawChart();
+  });
+  dom.download.addEventListener("click", downloadCsv);
+
+  dom.chart.addEventListener("pointermove", onChartPointerMove);
+  dom.chart.addEventListener("pointerleave", hideHover);
+
+  if (typeof ResizeObserver !== "undefined") {
+    let frame = null;
+    const observer = new ResizeObserver(() => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (state.result) drawChart();
+      });
+    });
+    observer.observe(dom.chartWrap);
+  }
+
+  /* Editor */
+  dom.editorClose.addEventListener("click", closeEditor);
+  dom.editorCancel.addEventListener("click", closeEditor);
+  dom.form.addEventListener("submit", saveEditor);
+  dom.editorDelete.addEventListener("click", deleteEditorBasket);
+  dom.editorName.addEventListener("input", () => {
+    if (state.editor) state.editor.name = dom.editorName.value;
+  });
+
+  $$('input[name="weighting"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      if (!state.editor || !input.checked) return;
+      state.editor.weighting = input.value;
+      renderSelectedList();
+      updateWeightComputed();
+    });
+  });
+
+  dom.search.addEventListener("input", () => {
+    if (!state.editor) return;
+    state.editor.search = dom.search.value;
+    renderSearchResults();
+  });
+  dom.search.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const first = dom.searchResults.querySelector("button[data-add-ticker]");
+    if (first) addTicker(first.dataset.addTicker);
+  });
+  dom.sector.addEventListener("change", () => {
+    if (!state.editor) return;
+    state.editor.sector = dom.sector.value;
+    renderSearchResults();
+  });
+  dom.searchResults.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-add-ticker]");
+    if (!button || !state.editor) return;
+    addTicker(button.dataset.addTicker);
+  });
+
+  dom.selectedList.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-remove-ticker]");
+    if (!button || !state.editor) return;
+    state.editor.tickers = state.editor.tickers.filter(
+      (ticker) => ticker.ticker !== button.dataset.removeTicker
+    );
+    renderSelectedList();
+    renderSearchResults();
+    updateWeightComputed();
+  });
+  dom.selectedList.addEventListener("change", (event) => {
+    const toggle = event.target.closest("input[data-exclude]");
+    if (!toggle || !state.editor) return;
+    const row = toggle.closest("[data-ticker]");
+    const item = state.editor.tickers.find((ticker) => ticker.ticker === row.dataset.ticker);
+    if (!item) return;
+    item.excluded = !toggle.checked;
+    renderSelectedList();
+    updateWeightComputed();
+  });
+  dom.selectedList.addEventListener("input", (event) => {
+    const input = event.target.closest("input[data-weight]");
+    if (!input || !state.editor) return;
+    const row = input.closest("[data-ticker]");
+    const item = state.editor.tickers.find((ticker) => ticker.ticker === row.dataset.ticker);
+    if (!item) return;
+    const value = Number(input.value);
+    item.weight = Number.isFinite(value) ? Math.max(0, value) : 0;
+    updateWeightComputed();
+  });
+  dom.selectedList.addEventListener("change", (event) => {
+    const input = event.target.closest("input[data-weight]");
+    if (!input) return;
+    const value = Number(input.value);
+    input.value = formatWeightNumber(Number.isFinite(value) ? Math.max(0, value) : 0);
+  });
+
+  dom.clearTickers.addEventListener("click", () => {
+    if (!state.editor || state.editor.tickers.length === 0) return;
+    if (!confirm("Remove every constituent from this basket?")) return;
+    state.editor.tickers = [];
+    renderSelectedList();
+    renderSearchResults();
+    updateWeightComputed();
+  });
+
+  dom.swatches.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-color]");
+    if (!button || !state.editor) return;
+    state.editor.color = button.dataset.color;
+    renderSwatches();
+  });
+
+  dom.dialog.addEventListener("click", (event) => {
+    if (event.target === dom.dialog) closeEditor();
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Comparison lifecycle                                                */
+/* ------------------------------------------------------------------ */
+function activeBaskets() {
+  return state.baskets.filter((basket) => state.activeIds.has(basket.id));
+}
+
+function cancelScheduledRefresh() {
+  if (state.refreshTimer) {
+    clearTimeout(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+}
+
+function scheduleRefresh(delay = 220) {
+  cancelScheduledRefresh();
+  state.refreshTimer = setTimeout(() => {
+    state.refreshTimer = null;
+    refresh();
+  }, delay);
+}
+
+function setLoading(loading) {
+  state.loading = loading;
+  dom.apply.disabled = loading;
+  dom.apply.textContent = loading ? "Updating…" : "Update comparison";
+  dom.chartPanel.classList.toggle("is-loading", loading);
+  dom.chartWrap.setAttribute("aria-busy", String(loading));
+}
+
+async function refresh() {
+  if (!state.meta) return;
+  const baskets = activeBaskets();
+  if (baskets.length === 0) {
+    state.requestSeq += 1;
+    setLoading(false);
+    state.result = null;
+    state.uiError = null;
+    renderAll();
+    return;
+  }
+  if (!state.range.start || !state.range.end || state.range.start >= state.range.end) {
+    state.requestSeq += 1;
+    setLoading(false);
+    state.uiError = "Start date must be before end date.";
+    state.result = null;
+    renderAll();
+    return;
+  }
+
+  const sequence = ++state.requestSeq;
+  state.uiError = null;
+  setLoading(true);
+  updateChartSubtitle();
+
+  const payload = {
+    start: state.range.start,
+    end: state.range.end,
+    mode: state.mode,
+    baskets: baskets.map((basket) => ({
+      id: basket.id,
+      name: basket.name,
+      color: colorOf(basket),
+      weighting: basket.weighting,
+      tickers: basket.tickers,
+    })),
+  };
+
+  try {
+    const result = await api("/api/compare", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (sequence !== state.requestSeq) return;
+    state.result = result;
+    const validIds = new Set((result.series || []).map((series) => series.id));
+    state.hiddenIds = new Set(
+      [...state.hiddenIds].filter((id) => validIds.has(id))
+    );
+    setLoading(false);
+    renderAll();
+  } catch (error) {
+    if (sequence !== state.requestSeq) return;
+    state.result = null;
+    state.uiError = error.message;
+    setLoading(false);
+    renderAll();
+  } finally {
+    if (sequence === state.requestSeq && state.loading) setLoading(false);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Range controls                                                      */
+/* ------------------------------------------------------------------ */
+function onDateInput() {
+  if (!state.meta) return;
+  const min = state.meta.date_min;
+  const max = state.meta.date_max;
+  const rawStart = dom.start.value || state.range.start;
+  const rawEnd = dom.end.value || state.range.end;
+  const start = clampIso(rawStart, min, max);
+  const end = clampIso(rawEnd, min, max);
+
+  if (dom.start.value !== start) dom.start.value = start;
+  if (dom.end.value !== end) dom.end.value = end;
+  state.range = { start, end };
+  updatePresetState();
+  updateRangeNote();
+
+  if (start >= end) {
+    state.requestSeq += 1;
+    setLoading(false);
+    state.uiError = "Start date must be before end date.";
+    state.result = null;
+    renderAll();
+    return;
+  }
+  state.uiError = null;
+  scheduleRefresh();
+}
+
+function applyPreset(preset) {
+  if (!state.meta) return;
+  const range = presetRange(preset);
+  dom.start.value = range.start;
+  dom.end.value = range.end;
+  state.range = { ...range };
+  state.uiError = null;
+  updatePresetState();
+  updateRangeNote();
+  cancelScheduledRefresh();
+  refresh();
+}
+
+function updatePresetState() {
+  $$("button[data-preset]", dom.presets).forEach((button) => {
+    const range = presetRange(button.dataset.preset);
+    button.classList.toggle(
+      "is-active",
+      range.start === state.range.start && range.end === state.range.end
+    );
+  });
+}
+
+function updateRangeNote(result = state.result) {
+  if (!state.meta) {
+    dom.rangeNote.textContent = "—";
+    return;
+  }
+  if (state.range.start >= state.range.end) {
+    dom.rangeNote.textContent = "Start must be before end";
+    return;
+  }
+  const start = result?.range?.effective_start || state.range.start;
+  const end = result?.range?.effective_end || state.range.end;
+  let text = `${formatDate(start)} → ${formatDate(end)}`;
+  if (result?.range?.trading_days) {
+    text += ` · ${nf.format(result.range.trading_days)} trading days`;
+  }
+  dom.rangeNote.textContent = text;
+}
+
+/* ------------------------------------------------------------------ */
+/* Basket list                                                         */
+/* ------------------------------------------------------------------ */
+function renderBasketList() {
+  if (state.baskets.length === 0) {
+    dom.basketList.innerHTML = `
+      <div class="sidebar-empty">
+        No baskets yet.<br />Create one to start comparing custom indexes.
+      </div>`;
+    return;
+  }
+
+  dom.basketList.innerHTML = state.baskets
+    .map((basket) => {
+      const active = state.activeIds.has(basket.id);
+      const included = basket.tickers.filter((ticker) => !ticker.excluded).length;
+      const weighting = basket.weighting === "custom" ? "Custom weights" : "Equal weight";
+      return `
+        <div class="basket-item ${active ? "is-active" : ""}" data-basket-id="${escapeHtml(
+          basket.id
+        )}">
+          <label class="basket-check" title="Compare ${escapeHtml(basket.name)}">
+            <input
+              type="checkbox"
+              data-action="toggle"
+              ${active ? "checked" : ""}
+              aria-label="Compare ${escapeHtml(basket.name)}"
+            />
+          </label>
+          <button type="button" class="basket-info" data-action="edit">
+            <span class="basket-name">${escapeHtml(basket.name)}</span>
+            <span class="basket-meta">
+              <span class="basket-color" style="--c:${colorOf(basket)}"></span>
+              ${included} stock${included === 1 ? "" : "s"} · ${weighting}
+            </span>
+          </button>
+          <div class="basket-actions">
+            <button type="button" data-action="duplicate" title="Duplicate basket">Copy</button>
+            <button type="button" data-action="delete" title="Delete basket" aria-label="Delete ${escapeHtml(
+              basket.name
+            )}">×</button>
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+function onBasketListChange(event) {
+  const checkbox = event.target.closest('input[data-action="toggle"]');
+  if (!checkbox) return;
+  const item = checkbox.closest("[data-basket-id]");
+  if (!item) return;
+  toggleBasket(item.dataset.basketId, checkbox.checked);
+}
+
+function onBasketListClick(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const item = button.closest("[data-basket-id]");
+  if (!item) return;
+  const id = item.dataset.basketId;
+  if (button.dataset.action === "edit") openEditor(id);
+  else if (button.dataset.action === "duplicate") duplicateBasket(id);
+  else if (button.dataset.action === "delete") deleteBasket(id);
+}
+
+function toggleBasket(basketId, selected) {
+  if (selected) {
+    if (state.activeIds.size >= MAX_COMPARE) {
+      toast(`Compare at most ${MAX_COMPARE} baskets at once.`);
+      renderBasketList();
+      return;
+    }
+    state.activeIds.add(basketId);
+    state.hiddenIds.delete(basketId);
+  } else {
+    state.activeIds.delete(basketId);
+  }
+  renderBasketList();
+  refresh();
+}
+
+async function duplicateBasket(basketId) {
+  try {
+    const copy = await api(`/api/baskets/${encodeURIComponent(basketId)}/duplicate`, {
+      method: "POST",
+    });
+    state.baskets.push(copy);
+    if (state.activeIds.size < MAX_COMPARE) state.activeIds.add(copy.id);
+    renderBasketList();
+    toast(`Duplicated as “${copy.name}”.`);
+    await refresh();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function deleteBasket(basketId) {
+  const basket = state.baskets.find((item) => item.id === basketId);
+  if (!basket) return;
+  if (!confirm(`Delete “${basket.name}”? This cannot be undone.`)) return;
+  try {
+    await api(`/api/baskets/${encodeURIComponent(basketId)}`, { method: "DELETE" });
+    state.baskets = state.baskets.filter((item) => item.id !== basketId);
+    state.activeIds.delete(basketId);
+    state.hiddenIds.delete(basketId);
+    renderBasketList();
+    toast(`Deleted “${basket.name}”.`);
+    await refresh();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Results rendering                                                   */
+/* ------------------------------------------------------------------ */
+function renderAll() {
+  renderAlerts();
+  renderMetricCards();
+  renderLegend();
+  renderMetricsTable();
+  updateRangeNote();
+  updateChartSubtitle();
+  updateDownloadButton();
+  drawChart();
+}
+
+function renderAlerts() {
+  const alerts = [];
+  if (state.uiError) {
+    alerts.push({ type: "error", text: state.uiError });
+  }
+  if (state.result) {
+    (state.result.warnings || []).forEach((warning) => {
+      alerts.push({ type: "warn", text: warning });
+    });
+  }
+  dom.globalAlert.innerHTML = alerts
+    .map((alert) => `<div class="alert ${alert.type}">${escapeHtml(alert.text)}</div>`)
+    .join("");
+}
+
+function renderMetricCards() {
+  const result = state.result;
+  if (!result) {
+    dom.metricCards.innerHTML = `<div class="metrics-empty">${
+      state.activeIds.size === 0
+        ? "Select one or more baskets to compare their returns."
+        : "Choose a valid date range to calculate returns."
+    }</div>`;
+    dom.metricsNote.textContent = "Per-basket return, CAGR, and drawdown";
+    return;
+  }
+
+  const cards = [];
+  (result.series || []).forEach((series) => {
+    const metrics = series.metrics || {};
+    const summary = series.weight_summary || {};
+    const totalClass = (metrics.total_return_pct ?? 0) >= 0 ? "pos" : "neg";
+    const warningBlock = renderWarningDetails(series.warnings);
+    const used = summary.included_count ?? 0;
+    const requested = summary.requested_count ?? used;
+    const excluded = summary.excluded_by_user_count ?? 0;
+    const weighting = series.weighting === "custom" ? "Custom weights" : "Equal weight";
+    cards.push(`
+      <article class="metric-card" style="--c:${colorOf({ ...series, color: series.color })}">
+        <div class="metric-head">
+          <span class="series-dot" style="--c:${series.color}"></span>
+          <h3 title="${escapeHtml(series.name)}">${escapeHtml(series.name)}</h3>
+          <span class="metric-badge">${weighting}</span>
+        </div>
+        <div class="metric-total ${totalClass}">${fmtPct(metrics.total_return_pct)}</div>
+        <p class="metric-period">${formatDate(metrics.start_date)} → ${formatDate(
+          metrics.end_date
+        )}</p>
+        <dl class="metric-mini">
+          <div>
+            <dt>CAGR</dt>
+            <dd title="Annualized return over the basket's effective window">
+              ${metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)}
+            </dd>
+          </div>
+          <div>
+            <dt>Max drawdown</dt>
+            <dd class="neg">${fmtPct(metrics.max_drawdown_pct)}</dd>
+          </div>
+          <div>
+            <dt>Trading days</dt>
+            <dd>${nf.format(metrics.trading_days ?? 0)}</dd>
+          </div>
+        </dl>
+        <p class="metric-foot">
+          ${used} of ${requested} constituent${requested === 1 ? "" : "s"} used${
+            excluded ? ` · ${excluded} excluded` : ""
+          }
+        </p>
+        ${warningBlock}
+      </article>`);
+  });
+
+  (result.errors || []).forEach((error) => {
+    cards.push(`
+      <article class="metric-card is-error">
+        <div class="metric-head">
+          <h3 title="${escapeHtml(error.name)}">${escapeHtml(error.name)}</h3>
+          <span class="metric-badge">Not calculated</span>
+        </div>
+        <p class="metric-error-message">${escapeHtml(error.message)}</p>
+      </article>`);
+  });
+
+  dom.metricCards.innerHTML = cards.length
+    ? cards.join("")
+    : `<div class="metrics-empty">No baskets could be calculated for this range.</div>`;
+  dom.metricsNote.textContent = `${result.series.length} series · ${result.mode_label}`;
+}
+
+function renderWarningDetails(warnings) {
+  if (!warnings || warnings.length === 0) return "";
+  const label = `${warnings.length} calculation note${warnings.length === 1 ? "" : "s"}`;
+  return `
+    <details class="card-warnings">
+      <summary>${label}</summary>
+      <ul>${warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>
+    </details>`;
+}
+
+function renderLegend() {
+  const result = state.result;
+  if (!result || !result.series || result.series.length === 0) {
+    dom.legend.innerHTML = "";
+    dom.showAll.hidden = true;
+    return;
+  }
+
+  dom.legend.innerHTML = result.series
+    .map((series) => {
+      const hidden = state.hiddenIds.has(series.id);
+      return `
+        <button
+          type="button"
+          class="legend-item ${hidden ? "is-hidden" : ""}"
+          data-series-id="${escapeHtml(series.id)}"
+          aria-pressed="${hidden ? "false" : "true"}"
+          title="${hidden ? "Show" : "Hide"} ${escapeHtml(series.name)}"
+        >
+          <span class="legend-dot" style="--c:${series.color}"></span>
+          <span class="legend-name">${escapeHtml(series.name)}</span>
+          <span class="legend-return">${fmtPct(series.metrics?.total_return_pct)}</span>
+        </button>`;
+    })
+    .join("");
+
+  const hiddenCount = result.series.filter((series) => state.hiddenIds.has(series.id)).length;
+  dom.showAll.hidden = hiddenCount === 0;
+}
+
+function onLegendClick(event) {
+  const button = event.target.closest("button[data-series-id]");
+  if (!button || !state.result) return;
+  const id = button.dataset.seriesId;
+  if (state.hiddenIds.has(id)) state.hiddenIds.delete(id);
+  else state.hiddenIds.add(id);
+  renderLegend();
+  drawChart();
+}
+
+function renderMetricsTable() {
+  const result = state.result;
+  if (!result) {
+    dom.metricsBody.innerHTML = `<tr><td colspan="9" class="table-empty">${
+      state.activeIds.size === 0
+        ? "Select baskets to see their metrics."
+        : "No metrics available for the current selection."
+    }</td></tr>`;
+    return;
+  }
+
+  const rows = (result.series || []).map((series) => {
+    const metrics = series.metrics || {};
+    const summary = series.weight_summary || {};
+    const warnings = series.warnings || [];
+    const totalClass = (metrics.total_return_pct ?? 0) >= 0 ? "pos" : "neg";
+    const notes = warnings.length
+      ? `<span class="note-count" title="${escapeHtml(warnings.join(" | "))}">${
+          warnings.length
+        }</span>`
+      : '<span class="muted">—</span>';
+    return `
+      <tr>
+        <td>
+          <span class="name-cell">
+            <span class="series-dot" style="--c:${series.color}"></span>
+            <span>${escapeHtml(series.name)}</span>
+          </span>
+        </td>
+        <td>${summary.included_count ?? 0} / ${summary.requested_count ?? 0}</td>
+        <td>${formatDate(metrics.start_date)}</td>
+        <td>${formatDate(metrics.end_date)}</td>
+        <td class="num ${totalClass}">${fmtPct(metrics.total_return_pct)}</td>
+        <td class="num">${
+          metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)
+        }</td>
+        <td class="num neg">${fmtPct(metrics.max_drawdown_pct)}</td>
+        <td class="num">${nf.format(metrics.trading_days ?? 0)}</td>
+        <td>${notes}</td>
+      </tr>`;
+  });
+
+  (result.errors || []).forEach((error) => {
+    rows.push(`
+      <tr>
+        <td><span class="name-cell"><span>${escapeHtml(error.name)}</span></span></td>
+        <td colspan="8" class="table-error">${escapeHtml(error.message)}</td>
+      </tr>`);
+  });
+
+  dom.metricsBody.innerHTML = rows.length
+    ? rows.join("")
+    : `<tr><td colspan="9" class="table-empty">No metrics available for this range.</td></tr>`;
+}
+
+function updateChartSubtitle() {
+  if (state.uiError) {
+    dom.chartSubtitle.textContent = "Fix the date range to compare.";
+    return;
+  }
+  if (!state.result) {
+    if (state.loading) {
+      dom.chartSubtitle.textContent = "Calculating…";
+    } else if (state.activeIds.size === 0) {
+      dom.chartSubtitle.textContent = "Select one or more baskets to begin.";
+    } else {
+      dom.chartSubtitle.textContent = "Choose a date range and update the comparison.";
+    }
+    return;
+  }
+  const range = state.result.range || {};
+  const count = state.result.series.length;
+  dom.chartSubtitle.textContent = `${formatDate(range.effective_start)} – ${formatDate(
+    range.effective_end
+  )} · ${count} series · ${nf.format(range.trading_days || 0)} trading days · ${
+    state.result.mode_label
+  }`;
+}
+
+function updateDownloadButton() {
+  const hasSeries = Boolean(state.result && state.result.series && state.result.series.length);
+  dom.download.disabled = !hasSeries;
+}
+
+/* ------------------------------------------------------------------ */
+/* Chart                                                               */
+/* ------------------------------------------------------------------ */
+function svgEl(tag, attrs = {}, text = null) {
+  const node = document.createElementNS(SVG_NS, tag);
+  Object.entries(attrs).forEach(([key, value]) => {
+    if (value !== null && value !== undefined) node.setAttribute(key, String(value));
+  });
+  if (text !== null) node.textContent = text;
+  return node;
+}
+
+function niceNum(range, round) {
+  const exponent = Math.floor(Math.log10(range));
+  const fraction = range / 10 ** exponent;
+  let niceFraction;
+  if (round) {
+    if (fraction < 1.5) niceFraction = 1;
+    else if (fraction < 3) niceFraction = 2;
+    else if (fraction < 7) niceFraction = 5;
+    else niceFraction = 10;
+  } else if (fraction <= 1) niceFraction = 1;
+  else if (fraction <= 2) niceFraction = 2;
+  else if (fraction <= 5) niceFraction = 5;
+  else niceFraction = 10;
+  return niceFraction * 10 ** exponent;
+}
+
+function niceScale(min, max, count = 5) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return { min: 0, max: 1, step: 0.2, ticks: [0, 0.2, 0.4, 0.6, 0.8, 1] };
+  }
+  if (min === max) {
+    const padding = Math.abs(min) * 0.1 || 1;
+    min -= padding;
+    max += padding;
+  }
+  const step = niceNum((max - min) / Math.max(1, count - 1), true);
+  const niceMin = Math.floor(min / step) * step;
+  const niceMax = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let value = niceMin; value <= niceMax + step * 1e-6; value += step) {
+    ticks.push(Number(value.toFixed(10)));
+  }
+  return { min: niceMin, max: niceMax, step, ticks };
+}
+
+function drawChart() {
+  hideHover();
+  dom.chart.innerHTML = "";
+  state.chartGeometry = null;
+
+  const width = Math.max(320, Math.floor(dom.chartWrap.clientWidth));
+  const height = Math.max(260, Math.floor(dom.chartWrap.clientHeight));
+  dom.chart.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+  const result = state.result;
+  if (!result || !result.dates || result.dates.length === 0) {
+    showChartEmpty();
+    return;
+  }
+
+  const visibleSeries = (result.series || []).filter(
+    (series) => !state.hiddenIds.has(series.id)
+  );
+  if (visibleSeries.length === 0) {
+    dom.chartEmpty.hidden = false;
+    dom.chartEmpty.innerHTML =
+      result.series.length > 0
+        ? `<strong>All series are hidden</strong><span>Click a legend item or “Show all” to bring them back.</span>`
+        : `<strong>No chartable baskets</strong><span>Add constituents and choose a valid range, then try again.</span>`;
+    return;
+  }
+  dom.chartEmpty.hidden = true;
+
+  const margin =
+    width < 620
+      ? { top: 14, right: 14, bottom: 34, left: 52 }
+      : { top: 16, right: 22, bottom: 36, left: 66 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  if (plotWidth < 40 || plotHeight < 40) {
+    showChartEmpty();
+    return;
+  }
+
+  let min = Infinity;
+  let max = -Infinity;
+  visibleSeries.forEach((series) => {
+    (series.values || []).forEach((value) => {
+      if (value != null && Number.isFinite(value)) {
+        if (value < min) min = value;
+        if (value > max) max = value;
+      }
+    });
+  });
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    showChartEmpty();
+    return;
+  }
+  if (result.mode === "pct") {
+    min = Math.min(min, 0);
+    max = Math.max(max, 0);
+  }
+  const scale = niceScale(min, max, 5);
+  const dates = result.dates;
+  const n = dates.length;
+  const xAt = (index) =>
+    margin.left + (n <= 1 ? plotWidth / 2 : (index / (n - 1)) * plotWidth);
+  const yAt = (value) =>
+    margin.top + ((scale.max - value) / (scale.max - scale.min)) * plotHeight;
+
+  const grid = svgEl("g", { class: "chart-grid" });
+  const axis = svgEl("g", { class: "chart-axis" });
+
+  scale.ticks.forEach((tick) => {
+    const y = yAt(tick);
+    if (y < margin.top - 0.5 || y > margin.top + plotHeight + 0.5) return;
+    grid.appendChild(
+      svgEl("line", {
+        x1: margin.left,
+        x2: margin.left + plotWidth,
+        y1: y,
+        y2: y,
+        class: "chart-grid-line",
+      })
+    );
+    axis.appendChild(
+      svgEl(
+        "text",
+        {
+          x: margin.left - 10,
+          y,
+          dy: "0.32em",
+          "text-anchor": "end",
+          class: "chart-axis-text",
+        },
+        fmtAxisValue(tick, result.mode, scale.step)
+      )
+    );
+  });
+
+  const spanDays =
+    (parseIso(dates[n - 1]) - parseIso(dates[0])) / (24 * 60 * 60 * 1000);
+  const tickCount = Math.max(3, Math.min(8, Math.floor(plotWidth / 125)));
+  const tickIndices = new Set();
+  for (let k = 0; k < tickCount; k += 1) {
+    tickIndices.add(Math.round((k * (n - 1)) / Math.max(1, tickCount - 1)));
+  }
+
+  const usedXLabels = new Set();
+  [...tickIndices]
+    .sort((a, b) => a - b)
+    .forEach((index) => {
+      const x = xAt(index);
+      grid.appendChild(
+        svgEl("line", {
+          x1: x,
+          x2: x,
+          y1: margin.top,
+          y2: margin.top + plotHeight,
+          class: "chart-grid-line",
+        })
+      );
+      let anchor = "middle";
+      let textX = x;
+      if (index === 0 && n > 1) {
+        anchor = "start";
+        textX = margin.left;
+      } else if (index === n - 1 && n > 1) {
+        anchor = "end";
+        textX = margin.left + plotWidth;
+      }
+      let label;
+      if (spanDays <= 150) label = fmtDayDate.format(parseIso(dates[index]));
+      else if (spanDays <= 1400) label = fmtMonthYear.format(parseIso(dates[index]));
+      else label = fmtYear.format(parseIso(dates[index]));
+      if (usedXLabels.has(label)) return;
+      usedXLabels.add(label);
+      axis.appendChild(
+        svgEl(
+          "text",
+          {
+            x: textX,
+            y: height - 12,
+            "text-anchor": anchor,
+            class: "chart-axis-text",
+          },
+          label
+        )
+      );
+    });
+
+  dom.chart.appendChild(grid);
+
+  if (result.mode === "pct" && scale.min <= 0 && scale.max >= 0) {
+    dom.chart.appendChild(
+      svgEl("line", {
+        x1: margin.left,
+        x2: margin.left + plotWidth,
+        y1: yAt(0),
+        y2: yAt(0),
+        class: "chart-zero-line",
+      })
+    );
+  }
+
+  visibleSeries.forEach((series) => {
+    let path = "";
+    let started = false;
+    (series.values || []).forEach((value, index) => {
+      if (value == null || !Number.isFinite(value)) {
+        started = false;
+        return;
+      }
+      const command = started ? "L" : "M";
+      path += `${command}${xAt(index).toFixed(2)},${yAt(value).toFixed(2)}`;
+      started = true;
+    });
+    if (!path) return;
+    const line = svgEl("path", {
+      d: path,
+      class: "chart-series",
+      stroke: series.color,
+      fill: "none",
+      "pointer-events": "none",
+    });
+    line.appendChild(svgEl("title", {}, series.name));
+    dom.chart.appendChild(line);
+  });
+
+  dom.chart.appendChild(axis);
+
+  dom.chart.appendChild(
+    svgEl("rect", {
+      x: margin.left,
+      y: margin.top,
+      width: plotWidth,
+      height: plotHeight,
+      fill: "transparent",
+      "pointer-events": "all",
+      class: "chart-overlay",
+    })
+  );
+
+  state.chartGeometry = {
+    width,
+    height,
+    margin,
+    plotWidth,
+    plotHeight,
+    scale,
+    dates,
+    series: visibleSeries,
+    mode: result.mode,
+    xAt,
+    yAt,
+  };
+}
+
+function showChartEmpty() {
+  dom.chartEmpty.hidden = false;
+  if (!state.meta) {
+    dom.chartEmpty.innerHTML = state.uiError
+      ? "<strong>Dataset unavailable</strong><span>Check that stocks.sqlite exists and reload the page.</span>"
+      : "<strong>Loading dataset…</strong><span>Reading adjusted closes from stocks.sqlite.</span>";
+    return;
+  }
+  if (!state.activeIds.size) {
+    dom.chartEmpty.innerHTML =
+      "<strong>No baskets selected</strong><span>Select one or more index baskets to compare their cumulative returns.</span>";
+    return;
+  }
+  if (state.uiError) {
+    dom.chartEmpty.innerHTML = `<strong>Invalid selection</strong><span>${escapeHtml(
+      state.uiError
+    )}</span>`;
+    return;
+  }
+  if (state.loading) {
+    dom.chartEmpty.innerHTML = "<strong>Calculating…</strong><span>Loading adjusted closes.</span>";
+    return;
+  }
+  if (state.result && state.result.errors.length && !state.result.series.length) {
+    dom.chartEmpty.innerHTML =
+      "<strong>No chartable baskets</strong><span>Review the calculation notes under Summary metrics.</span>";
+    return;
+  }
+  dom.chartEmpty.innerHTML =
+    "<strong>No comparison yet</strong><span>Choose baskets and a date range, then update the comparison.</span>";
+}
+
+function onChartPointerMove(event) {
+  const geometry = state.chartGeometry;
+  if (!geometry) return;
+  const rect = dom.chart.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+  const svgX = (event.clientX - rect.left) * (geometry.width / rect.width);
+  if (
+    svgX < geometry.margin.left - 8 ||
+    svgX > geometry.margin.left + geometry.plotWidth + 8
+  ) {
+    hideHover();
+    return;
+  }
+  const ratio = (svgX - geometry.margin.left) / geometry.plotWidth;
+  const index = Math.max(
+    0,
+    Math.min(geometry.dates.length - 1, Math.round(ratio * (geometry.dates.length - 1)))
+  );
+  showHover(index);
+}
+
+function showHover(index) {
+  const geometry = state.chartGeometry;
+  if (!geometry) return;
+  const rows = geometry.series
+    .map((series) => {
+      const value = series.values[index];
+      if (value == null || !Number.isFinite(value)) return "";
+      const ret = displayReturn(value, geometry.mode);
+      const secondary =
+        ret == null || geometry.mode === "pct"
+          ? ""
+          : `<div class="tt-return">${fmtPct(ret)}</div>`;
+      return `
+        <div class="tt-row">
+          <span class="series-dot" style="--c:${series.color}"></span>
+          <span class="tt-name">${escapeHtml(series.name)}</span>
+          <div class="tt-value">${fmtDisplayValue(value, geometry.mode)}${secondary}</div>
+        </div>`;
+    })
+    .join("");
+
+  if (!rows) {
+    hideHover();
+    return;
+  }
+
+  const existing = $(".chart-hover-layer", dom.chart);
+  if (existing) existing.remove();
+
+  const group = svgEl("g", { class: "chart-hover-layer", "pointer-events": "none" });
+  const x = geometry.xAt(index);
+  group.appendChild(
+    svgEl("line", {
+      x1: x,
+      x2: x,
+      y1: geometry.margin.top,
+      y2: geometry.margin.top + geometry.plotHeight,
+      class: "chart-hover-line",
+    })
+  );
+
+  geometry.series.forEach((series) => {
+    const value = series.values[index];
+    if (value == null || !Number.isFinite(value)) return;
+    group.appendChild(
+      svgEl("circle", {
+        cx: x,
+        cy: geometry.yAt(value),
+        r: 4.2,
+        fill: series.color,
+        class: "chart-hover-dot",
+      })
+    );
+  });
+
+  dom.chart.appendChild(group);
+
+  dom.chartTooltip.innerHTML = `
+    <div class="tt-date">${formatDate(geometry.dates[index])}</div>
+    <div class="tt-sub">Trading day ${nf.format(index + 1)} of ${nf.format(
+    geometry.dates.length
+  )}</div>
+    ${rows}`;
+  dom.chartTooltip.hidden = false;
+
+  const wrapRect = dom.chartWrap.getBoundingClientRect();
+  const pixelX = (x / geometry.width) * wrapRect.width;
+  const tooltipWidth = dom.chartTooltip.offsetWidth;
+  let left = pixelX + 18;
+  if (left + tooltipWidth > wrapRect.width - 8) {
+    left = pixelX - tooltipWidth - 18;
+  }
+  left = Math.max(8, Math.min(left, wrapRect.width - tooltipWidth - 8));
+  const top = Math.max(8, Math.min(12, wrapRect.height - dom.chartTooltip.offsetHeight - 8));
+  dom.chartTooltip.style.left = `${left}px`;
+  dom.chartTooltip.style.top = `${top}px`;
+  state.hoverIndex = index;
+}
+
+function hideHover() {
+  const existing = $(".chart-hover-layer", dom.chart);
+  if (existing) existing.remove();
+  dom.chartTooltip.hidden = true;
+  state.hoverIndex = null;
+}
+
+/* ------------------------------------------------------------------ */
+/* CSV                                                                 */
+/* ------------------------------------------------------------------ */
+function csvEscape(value) {
+  const text = String(value ?? "");
+  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+  return text;
+}
+
+function downloadCsv() {
+  const result = state.result;
+  if (!result || !result.series || result.series.length === 0) {
+    toast("There is no comparison series to download yet.", true);
+    return;
+  }
+  const header = [
+    "Date",
+    ...result.series.map((series) => `${series.name} (${result.mode_label})`),
+  ];
+  const lines = [header.map(csvEscape).join(",")];
+  result.dates.forEach((date, index) => {
+    const row = [date];
+    result.series.forEach((series) => {
+      const value = series.values[index];
+      row.push(value == null ? "" : value);
+    });
+    lines.push(row.join(","));
+  });
+
+  const blob = new Blob([`${lines.join("\n")}\n`], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `basket-lab-${result.range.effective_start}-to-${result.range.effective_end}.csv`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("Comparison CSV downloaded.");
+}
+
+/* ------------------------------------------------------------------ */
+/* Editor                                                              */
+/* ------------------------------------------------------------------ */
+function normalizeEditorTicker(item) {
+  const meta = state.tickers.find((ticker) => ticker.ticker === item.ticker);
+  return {
+    ticker: item.ticker,
+    name: meta?.name || item.ticker,
+    sector: meta?.sector || "",
+    first_date: meta?.first_date || null,
+    weight: Number.isFinite(Number(item.weight)) ? Number(item.weight) : 1,
+    excluded: Boolean(item.excluded),
+  };
+}
+
+function nextColor() {
+  const used = new Set(state.baskets.map((basket) => basket.color));
+  return PALETTE.find((color) => !used.has(color)) || PALETTE[state.baskets.length % PALETTE.length];
+}
+
+function openEditor(basketId) {
+  if (!state.meta) {
+    toast("The dataset is not available yet.", true);
+    return;
+  }
+  const basket = basketId ? state.baskets.find((item) => item.id === basketId) : null;
+  state.editor = {
+    id: basket?.id || null,
+    name: basket?.name || "",
+    weighting: basket?.weighting || "equal",
+    color: basket ? colorOf(basket) : nextColor(),
+    tickers: basket ? basket.tickers.map(normalizeEditorTicker) : [],
+    search: "",
+    sector: "",
+  };
+
+  dom.editorTitle.textContent = basket ? "Edit index basket" : "New index basket";
+  dom.editorDelete.hidden = !basket;
+  dom.editorName.value = state.editor.name;
+  dom.editorName.placeholder = "e.g. Quality compounders";
+  dom.search.value = "";
+  dom.sector.value = "";
+  $$('input[name="weighting"]').forEach((input) => {
+    input.checked = input.value === state.editor.weighting;
+  });
+  dom.editorError.hidden = true;
+  dom.editorSave.disabled = false;
+  dom.editorSave.textContent = "Save basket";
+  renderSwatches();
+  renderSearchResults();
+  renderSelectedList();
+  updateWeightComputed();
+
+  if (!dom.dialog.open) dom.dialog.showModal();
+  setTimeout(() => dom.editorName.focus(), 0);
+}
+
+function closeEditor() {
+  if (dom.dialog.open) dom.dialog.close();
+  state.editor = null;
+}
+
+function renderSwatches() {
+  if (!state.editor) return;
+  const colors = PALETTE.includes(state.editor.color)
+    ? PALETTE
+    : [state.editor.color, ...PALETTE];
+  dom.swatches.innerHTML = colors
+    .map(
+      (color) => `
+        <button
+          type="button"
+          class="swatch ${color === state.editor.color ? "is-selected" : ""}"
+          style="--c:${color}"
+          data-color="${color}"
+          aria-label="Use color ${color}"
+          aria-pressed="${color === state.editor.color}"
+        ></button>`
+    )
+    .join("");
+}
+
+function renderSectorOptions() {
+  dom.sector.innerHTML = [
+    '<option value="">All sectors</option>',
+    ...state.sectors.map(
+      (sector) => `<option value="${escapeHtml(sector)}">${escapeHtml(sector)}</option>`
+    ),
+  ].join("");
+}
+
+function renderSearchResults() {
+  if (!state.editor) return;
+  const query = state.editor.search.trim().toLowerCase();
+  const sector = state.editor.sector;
+  const selected = new Set(state.editor.tickers.map((ticker) => ticker.ticker));
+
+  const matches = state.tickers.filter((ticker) => {
+    if (sector && ticker.sector !== sector) return false;
+    if (!query) return true;
+    return (
+      ticker.ticker.toLowerCase().includes(query) ||
+      ticker.name.toLowerCase().includes(query) ||
+      ticker.sector.toLowerCase().includes(query)
+    );
+  });
+
+  matches.sort((a, b) => {
+    const aPrefix = query && a.ticker.toLowerCase().startsWith(query) ? 0 : 1;
+    const bPrefix = query && b.ticker.toLowerCase().startsWith(query) ? 0 : 1;
+    if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  const shown = matches.slice(0, SEARCH_LIMIT);
+  if (query || sector) {
+    dom.searchCount.textContent = `${nf.format(matches.length)} match${
+      matches.length === 1 ? "" : "es"
+    }${matches.length > shown.length ? ` · showing first ${SEARCH_LIMIT}` : ""}`;
+  } else {
+    dom.searchCount.textContent = `Browse ${nf.format(matches.length)} available tickers${
+      matches.length > shown.length ? ` · showing first ${SEARCH_LIMIT}` : ""
+    }`;
+  }
+
+  if (shown.length === 0) {
+    dom.searchResults.innerHTML = `<div class="search-empty">No matching tickers. Try another search or sector filter.</div>`;
+    return;
+  }
+
+  dom.searchResults.innerHTML = shown
+    .map((ticker) => {
+      const added = selected.has(ticker.ticker);
+      const partial = ticker.partial
+        ? ` · history from ${formatDate(ticker.first_date, true)}`
+        : "";
+      return `
+        <button
+          type="button"
+          class="search-row ${added ? "is-added" : ""}"
+          data-add-ticker="${escapeHtml(ticker.ticker)}"
+          role="option"
+          aria-selected="${added ? "true" : "false"}"
+          aria-label="${added ? "Already added" : "Add"} ${escapeHtml(
+        ticker.ticker
+      )}, ${escapeHtml(ticker.name)}"
+          ${added ? "disabled" : ""}
+        >
+          <span class="search-ticker">${escapeHtml(ticker.ticker)}</span>
+          <span class="search-main">
+            <span class="search-name">${escapeHtml(ticker.name)}</span>
+            <span class="search-meta">${escapeHtml(ticker.sector || "Unclassified")}${partial}</span>
+          </span>
+          <span class="search-add" aria-hidden="true">${added ? "✓" : "+"}</span>
+        </button>`;
+    })
+    .join("");
+}
+
+function addTicker(tickerSymbol) {
+  if (!state.editor) return;
+  if (state.editor.tickers.some((ticker) => ticker.ticker === tickerSymbol)) return;
+  const meta = state.tickers.find((ticker) => ticker.ticker === tickerSymbol);
+  if (!meta) return;
+  state.editor.tickers.push({
+    ticker: meta.ticker,
+    name: meta.name,
+    sector: meta.sector,
+    first_date: meta.first_date,
+    weight: 1,
+    excluded: false,
+  });
+  renderSearchResults();
+  renderSelectedList();
+  updateWeightComputed();
+  dom.search.focus();
+}
+
+function normalizedEditorWeights() {
+  if (!state.editor) return { active: [], total: 0, percentages: new Map() };
+  const active = state.editor.tickers.filter((ticker) => !ticker.excluded);
+  const percentages = new Map();
+  let total = 0;
+
+  if (state.editor.weighting === "equal") {
+    const each = active.length ? 100 / active.length : 0;
+    active.forEach((ticker) => percentages.set(ticker.ticker, each));
+    return { active, total: active.length, percentages };
+  }
+
+  active.forEach((ticker) => {
+    const weight = Math.max(0, Number(ticker.weight) || 0);
+    total += weight;
+  });
+  active.forEach((ticker) => {
+    const weight = Math.max(0, Number(ticker.weight) || 0);
+    percentages.set(ticker.ticker, total > 0 ? (weight / total) * 100 : 0);
+  });
+  return { active, total, percentages };
+}
+
+function renderSelectedList() {
+  if (!state.editor) return;
+  const { active, percentages } = normalizedEditorWeights();
+  dom.selectedCount.textContent = String(state.editor.tickers.length);
+  dom.clearTickers.disabled = state.editor.tickers.length === 0;
+
+  if (state.editor.tickers.length === 0) {
+    dom.selectedList.innerHTML = `<div class="selected-empty">No constituents yet.<br />Search above and add stocks to this basket.</div>`;
+    return;
+  }
+
+  const custom = state.editor.weighting === "custom";
+  dom.selectedList.innerHTML = state.editor.tickers
+    .map((ticker) => {
+      const excluded = ticker.excluded;
+      const pct = percentages.get(ticker.ticker);
+      const weightLabel = excluded || pct == null ? "—" : `${pct.toFixed(2)}%`;
+      return `
+        <div class="selected-row ${excluded ? "is-excluded" : ""}" data-ticker="${escapeHtml(
+          ticker.ticker
+        )}">
+          <label class="toggle" title="${excluded ? "Include" : "Exclude"} ${escapeHtml(
+            ticker.ticker
+          )}">
+            <input
+              type="checkbox"
+              data-exclude
+              ${excluded ? "" : "checked"}
+              aria-label="${excluded ? "Include" : "Exclude"} ${escapeHtml(ticker.ticker)}"
+            />
+            <span class="toggle-track"></span>
+          </label>
+          <span class="selected-dot" style="--c:${colorOf({
+            color: state.editor.color,
+          })}"></span>
+          <span class="selected-main">
+            <span class="selected-ticker">${escapeHtml(ticker.ticker)}</span>
+            <span class="selected-name">${escapeHtml(ticker.name)}</span>
+          </span>
+          <span class="weight-cell">
+            ${
+              custom
+                ? `<input
+                     type="number"
+                     class="weight-input"
+                     data-weight
+                     min="0"
+                     step="0.1"
+                     value="${formatWeightNumber(ticker.weight)}"
+                     aria-label="Relative weight for ${escapeHtml(ticker.ticker)}"
+                     ${excluded ? "disabled" : ""}
+                   />`
+                : ""
+            }
+            <span class="weight-computed" data-weight-pct>${
+              custom && !excluded ? weightLabel : !custom ? weightLabel : "—"
+            }</span>
+          </span>
+          <button
+            type="button"
+            class="remove-ticker"
+            data-remove-ticker="${escapeHtml(ticker.ticker)}"
+            aria-label="Remove ${escapeHtml(ticker.ticker)}"
+            title="Remove ${escapeHtml(ticker.ticker)}"
+          >×</button>
+        </div>`;
+    })
+    .join("");
+}
+
+function updateWeightComputed() {
+  if (!state.editor) return;
+  const { active, total, percentages } = normalizedEditorWeights();
+  $$("[data-ticker]", dom.selectedList).forEach((row) => {
+    const ticker = row.dataset.ticker;
+    const item = state.editor.tickers.find((entry) => entry.ticker === ticker);
+    const output = $("[data-weight-pct]", row);
+    if (!output) return;
+    if (!item || item.excluded) {
+      output.textContent = "—";
+      return;
+    }
+    const pct = percentages.get(ticker);
+    output.textContent = pct == null ? "—" : `${pct.toFixed(2)}%`;
+  });
+
+  const excludedCount = state.editor.tickers.length - active.length;
+  const custom = state.editor.weighting === "custom";
+  let html = "";
+
+  if (state.editor.tickers.length === 0) {
+    html = `<span class="weight-warning">This basket is empty.</span> You can save it, but it cannot be charted until you add at least one stock.`;
+  } else if (active.length === 0) {
+    html = `<span class="weight-warning">All constituents are excluded.</span> Re-enable at least one to chart this basket.`;
+  } else if (custom) {
+    if (total <= 0) {
+      html = `<span class="weight-warning">Custom weights sum to zero.</span> Give at least one included stock a positive weight.`;
+    } else {
+      const eachNote = active.map((ticker) => {
+        const pct = percentages.get(ticker.ticker) || 0;
+        return `${ticker.ticker} ${pct.toFixed(1)}%`;
+      });
+      html = `<strong>Custom weights</strong> · raw total ${formatWeightNumber(
+        total
+      )} normalized to 100% across ${active.length} included stock${
+        active.length === 1 ? "" : "s"
+      }.<br /><span class="muted">${eachNote.join(" · ")}</span>`;
+    }
+  } else {
+    const each = (100 / active.length).toFixed(2);
+    html = `<strong>Equal weighting</strong> · ${each}% per included stock across ${
+      active.length
+    } stock${active.length === 1 ? "" : "s"}.`;
+  }
+
+  if (excludedCount > 0 && state.editor.tickers.length > 0) {
+    html += `<br /><span class="muted">${excludedCount} holding${
+      excludedCount === 1 ? "" : "s"
+    } excluded from the calculation.</span>`;
+  }
+  dom.weightSummary.innerHTML = html;
+}
+
+function showEditorError(message) {
+  dom.editorError.textContent = message;
+  dom.editorError.hidden = false;
+}
+
+function setEditorSaving(saving) {
+  dom.editorSave.disabled = saving;
+  dom.editorDelete.disabled = saving;
+  dom.editorCancel.disabled = saving;
+  dom.editorSave.textContent = saving ? "Saving…" : "Save basket";
+}
+
+async function saveEditor(event) {
+  event.preventDefault();
+  if (!state.editor) return;
+  dom.editorError.hidden = true;
+
+  const name = dom.editorName.value.trim();
+  if (!name) {
+    showEditorError("Basket name is required.");
+    dom.editorName.focus();
+    return;
+  }
+  if (name.length > 80) {
+    showEditorError("Basket name must be 80 characters or fewer.");
+    dom.editorName.focus();
+    return;
+  }
+
+  const active = state.editor.tickers.filter((ticker) => !ticker.excluded);
+  if (state.editor.weighting === "custom" && active.length > 0) {
+    const total = active.reduce(
+      (sum, ticker) => sum + Math.max(0, Number(ticker.weight) || 0),
+      0
+    );
+    if (total <= 0) {
+      showEditorError(
+        "Custom weights sum to zero. Give at least one included stock a positive weight."
+      );
+      return;
+    }
+  }
+
+  const payload = {
+    name,
+    weighting: state.editor.weighting,
+    color: state.editor.color,
+    tickers: state.editor.tickers.map((ticker) => ({
+      ticker: ticker.ticker,
+      weight: Math.max(0, Number(ticker.weight) || 0),
+      excluded: Boolean(ticker.excluded),
+    })),
+  };
+
+  try {
+    setEditorSaving(true);
+    const saved = state.editor.id
+      ? await api(`/api/baskets/${encodeURIComponent(state.editor.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        })
+      : await api("/api/baskets", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+
+    const existingIndex = state.baskets.findIndex((basket) => basket.id === saved.id);
+    if (existingIndex >= 0) state.baskets[existingIndex] = saved;
+    else state.baskets.push(saved);
+
+    if (existingIndex < 0 && state.activeIds.size < MAX_COMPARE) {
+      state.activeIds.add(saved.id);
+    }
+
+    closeEditor();
+    renderBasketList();
+    toast(existingIndex >= 0 ? `Saved “${saved.name}”.` : `Created “${saved.name}”.`);
+    await refresh();
+  } catch (error) {
+    showEditorError(error.message);
+  } finally {
+    setEditorSaving(false);
+  }
+}
+
+async function deleteEditorBasket() {
+  if (!state.editor || !state.editor.id) return;
+  if (!confirm(`Delete “${state.editor.name}”? This cannot be undone.`)) return;
+  const basketId = state.editor.id;
+  const name = state.editor.name;
+  try {
+    setEditorSaving(true);
+    await api(`/api/baskets/${encodeURIComponent(basketId)}`, { method: "DELETE" });
+    state.baskets = state.baskets.filter((basket) => basket.id !== basketId);
+    state.activeIds.delete(basketId);
+    state.hiddenIds.delete(basketId);
+    closeEditor();
+    renderBasketList();
+    toast(`Deleted “${name}”.`);
+    await refresh();
+  } catch (error) {
+    showEditorError(error.message);
+  } finally {
+    setEditorSaving(false);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Toast                                                               */
+/* ------------------------------------------------------------------ */
+function toast(message, isError = false) {
+  dom.toast.textContent = message;
+  dom.toast.classList.toggle("is-error", Boolean(isError));
+  dom.toast.hidden = false;
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => {
+    dom.toast.hidden = true;
+  }, 3600);
+}

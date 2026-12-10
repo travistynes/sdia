@@ -1,0 +1,390 @@
+"""Tests for the return calculation engine."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.returns import (
+    BasketSpec,
+    ComputationError,
+    TickerSpec,
+    compare_baskets,
+    compute_basket,
+)
+
+D0, D1, D2, D3, D4 = (
+    "2020-01-02",
+    "2020-01-03",
+    "2020-01-06",
+    "2020-01-07",
+    "2020-01-08",
+)
+
+
+def frame(columns: dict[str, list[float | None]], dates: list[str] | None = None) -> pd.DataFrame:
+    index = pd.to_datetime(dates or [D0, D1, D2, D3, D4][: len(next(iter(columns.values())))])
+    return pd.DataFrame(columns, index=index)
+
+
+def basket(
+    tickers: dict[str, float] | list[str],
+    weighting: str = "equal",
+    name: str = "Test basket",
+    basket_id: str = "test",
+) -> BasketSpec:
+    if isinstance(tickers, dict):
+        specs = tuple(TickerSpec(ticker, weight) for ticker, weight in tickers.items())
+    else:
+        specs = tuple(TickerSpec(ticker) for ticker in tickers)
+    return BasketSpec(
+        id=basket_id, name=name, color="#2563eb", weighting=weighting, tickers=specs
+    )
+
+
+# ----------------------------------------------------------------------
+# Basic return math
+# ----------------------------------------------------------------------
+def test_equal_weight_total_return_and_series():
+    prices = frame({"AAA": [100.0, 150.0, 200.0], "BBB": [100.0, 100.0, 100.0]})
+    result = compute_basket(prices, basket(["AAA", "BBB"]), D0, D2)
+
+    assert result.metrics["start_date"] == D0
+    assert result.metrics["end_date"] == D2
+    assert result.metrics["trading_days"] == 3
+    assert result.metrics["total_return_pct"] == pytest.approx(50.0)
+    assert result.display_values.tolist() == pytest.approx([0.0, 25.0, 50.0])
+    assert result.weight_summary["included_count"] == 2
+    assert result.weight_summary["equal_weight_pct"] == pytest.approx(50.0)
+    assert all(item["weight"] == pytest.approx(0.5) for item in result.constituents)
+
+
+def test_custom_weights_are_normalized():
+    prices = frame({"AAA": [100.0, 200.0], "BBB": [100.0, 100.0]})
+    result = compute_basket(
+        prices, basket({"AAA": 3.0, "BBB": 1.0}, weighting="custom"), D0, D1
+    )
+
+    assert result.metrics["total_return_pct"] == pytest.approx(75.0)
+    weights = {item["ticker"]: item["weight"] for item in result.constituents}
+    assert weights["AAA"] == pytest.approx(0.75)
+    assert weights["BBB"] == pytest.approx(0.25)
+    assert result.weight_summary["raw_total"] == pytest.approx(4.0)
+    assert result.weight_summary["normalized_total"] == pytest.approx(1.0)
+    assert any("Custom weights normalized" in warning for warning in result.warnings)
+
+
+def test_custom_weights_already_summing_to_one_do_not_warn():
+    prices = frame({"AAA": [100.0, 200.0], "BBB": [100.0, 100.0]})
+    result = compute_basket(
+        prices, basket({"AAA": 0.6, "BBB": 0.4}, weighting="custom"), D0, D1
+    )
+
+    assert result.metrics["total_return_pct"] == pytest.approx(60.0)
+    assert not any("normalized" in warning.lower() for warning in result.warnings)
+    assert result.constituents[0]["weight_pct"] == pytest.approx(60.0)
+    assert result.constituents[1]["weight_pct"] == pytest.approx(40.0)
+
+
+def test_cagr_uses_calendar_days():
+    prices = frame(
+        {"AAA": [100.0, 200.0]}, dates=["2020-01-02", "2021-01-01"]
+    )
+    result = compute_basket(prices, basket(["AAA"]), "2020-01-02", "2021-01-01")
+
+    expected = (2.0 ** (365.25 / 365.0) - 1.0) * 100.0
+    assert result.metrics["calendar_days"] == 365
+    assert result.metrics["cagr_pct"] == pytest.approx(expected, abs=1e-6)
+
+
+def test_max_drawdown_and_peak_trough_dates():
+    prices = frame({"AAA": [100.0, 120.0, 60.0, 90.0]})
+    result = compute_basket(prices, basket(["AAA"]), D0, D3)
+
+    assert result.metrics["total_return_pct"] == pytest.approx(-10.0)
+    assert result.metrics["max_drawdown_pct"] == pytest.approx(-50.0)
+    assert result.metrics["max_drawdown_peak_date"] == D1
+    assert result.metrics["max_drawdown_trough_date"] == D2
+
+
+def test_growth_and_base_100_modes():
+    prices = frame({"AAA": [100.0, 200.0]})
+    spec = basket(["AAA"])
+
+    growth = compute_basket(prices, spec, D0, D1, mode="growth_10k")
+    base = compute_basket(prices, spec, D0, D1, mode="base_100")
+
+    assert growth.display_values.tolist() == pytest.approx([10_000.0, 20_000.0])
+    assert base.display_values.tolist() == pytest.approx([100.0, 200.0])
+
+
+# ----------------------------------------------------------------------
+# Date filtering / alignment
+# ----------------------------------------------------------------------
+def test_date_filtering_renormalizes_at_requested_start():
+    prices = frame({"AAA": [100.0, 110.0, 120.0, 130.0, 140.0]})
+    result = compute_basket(prices, basket(["AAA"]), D1, D3)
+
+    assert result.metrics["start_date"] == D1
+    assert result.metrics["end_date"] == D3
+    assert result.metrics["trading_days"] == 3
+    assert result.display_values.tolist() == pytest.approx([0.0, 9.090909, 18.181818], abs=1e-5)
+
+
+def test_non_trading_end_date_uses_last_available_day():
+    prices = frame({"AAA": [100.0, 110.0, 120.0, 130.0, 140.0]})
+    result = compute_basket(prices, basket(["AAA"]), D0, "2020-01-04")
+
+    assert result.metrics["end_date"] == D1
+    assert result.metrics["trading_days"] == 2
+
+
+def test_missing_constituent_dates_are_forward_filled():
+    prices = frame(
+        {"AAA": [100.0, 110.0, 121.0], "BBB": [100.0, None, 120.0]},
+        dates=[D0, D1, D2],
+    )
+    result = compute_basket(prices, basket(["AAA", "BBB"]), D0, D2)
+
+    assert result.metrics["trading_days"] == 3
+    assert result.display_values.tolist() == pytest.approx([0.0, 5.0, 20.5])
+
+
+def test_non_positive_and_nan_prices_are_ignored():
+    prices = frame(
+        {
+            "AAA": [100.0, np.nan, 0.0, 120.0],
+            "BBB": [100.0, 105.0, 110.0, 115.0],
+        }
+    )
+    result = compute_basket(prices, basket(["AAA", "BBB"]), D0, D3)
+
+    assert np.isfinite(result.display_values).all()
+    assert result.display_values.tolist() == pytest.approx([0.0, 2.5, 5.0, 17.5])
+    aaa = next(item for item in result.constituents if item["ticker"] == "AAA")
+    assert aaa["observations"] == 2
+
+
+def test_late_lister_moves_effective_start_and_warns():
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 121.0, 133.1],
+            "LATE": [None, None, 50.0, 60.0],
+        }
+    )
+    result = compute_basket(prices, basket(["AAA", "LATE"]), D0, D3)
+
+    assert result.metrics["start_date"] == D2
+    assert result.dates[0] == date(2020, 1, 6)
+    assert result.display_values.tolist() == pytest.approx([0.0, 15.0])
+    assert any("Effective start moved to 2020-01-06" in warning for warning in result.warnings)
+    assert any("LATE" in warning for warning in result.warnings)
+
+
+def test_ticker_without_window_data_is_excluded_and_weights_renormalized():
+    prices = frame(
+        {"AAA": [100.0, 110.0, 121.0], "RIP": [5.0, None, None]},
+        dates=[D0, D1, D2],
+    )
+    # RIP's only price is before the requested window.
+    result = compute_basket(prices, basket(["AAA", "RIP"]), D1, D2)
+
+    assert result.metrics["total_return_pct"] == pytest.approx(10.0)
+    assert result.weight_summary["included_count"] == 1
+    rip = next(item for item in result.constituents if item["ticker"] == "RIP")
+    assert rip["status"] == "no_data"
+    assert any("RIP" in warning for warning in result.warnings)
+    assert any("re-normalized" in warning for warning in result.warnings)
+
+
+def test_missing_column_does_not_crash():
+    prices = frame({"AAA": [100.0, 110.0]})
+    result = compute_basket(prices, basket(["AAA", "ABSENT"]), D0, D1)
+
+    assert result.metrics["total_return_pct"] == pytest.approx(10.0)
+    absent = next(item for item in result.constituents if item["ticker"] == "ABSENT")
+    assert absent["status"] == "no_data"
+
+
+def test_delisted_ticker_is_held_constant_with_warning():
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 121.0, 133.1, 146.41, 161.051],
+            "OLD": [50.0, 55.0, None, None, None, None],
+        },
+        dates=[D0, D1, D2, D3, D4, "2020-01-09"],
+    )
+    result = compute_basket(prices, basket(["AAA", "OLD"]), D0, "2020-01-09")
+
+    old = next(item for item in result.constituents if item["ticker"] == "OLD")
+    assert old["status"] == "included"
+    assert any("carried forward" in warning for warning in result.warnings)
+
+
+def test_large_internal_gap_warns():
+    prices = frame(
+        {"AAA": [100.0, 120.0]}, dates=["2020-01-02", "2020-02-03"]
+    )
+    result = compute_basket(prices, basket(["AAA"]), "2020-01-02", "2020-02-03")
+
+    assert any("32-day gap" in warning for warning in result.warnings)
+
+
+def test_assets_with_different_start_dates_align_with_nulls_in_compare():
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 121.0, 133.1],
+            "LATE": [None, None, 50.0, 60.0],
+        }
+    )
+    early = basket(["AAA"], name="Early", basket_id="early")
+    late = basket(["AAA", "LATE"], name="Late", basket_id="late")
+    result = compare_baskets(prices, [early, late], D0, D3)
+
+    assert result["dates"][0] == D0
+    assert result["series"][0]["values"][0] == pytest.approx(0.0)
+    assert result["series"][1]["values"][0] is None
+    assert result["series"][1]["values"][1] is None
+    assert result["series"][1]["values"][2] == pytest.approx(0.0)
+    assert result["series"][1]["metrics"]["start_date"] == D2
+
+
+# ----------------------------------------------------------------------
+# Basket edge cases and invalid input
+# ----------------------------------------------------------------------
+def test_empty_basket_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0]})
+    with pytest.raises(ComputationError, match="empty"):
+        compute_basket(prices, basket([]), D0, D1)
+
+
+def test_all_tickers_excluded_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0]})
+    spec = BasketSpec(
+        id="x",
+        name="Excluded",
+        color="#2563eb",
+        weighting="equal",
+        tickers=(TickerSpec("AAA", excluded=True),),
+    )
+    with pytest.raises(ComputationError, match="excluded"):
+        compute_basket(prices, spec, D0, D1)
+
+
+def test_duplicate_tickers_are_rejected():
+    prices = frame({"AAA": [100.0, 110.0]})
+    spec = BasketSpec(
+        id="x",
+        name="Duplicates",
+        color="#2563eb",
+        weighting="equal",
+        tickers=(TickerSpec("AAA"), TickerSpec("AAA")),
+    )
+    with pytest.raises(ComputationError, match="duplicate"):
+        compute_basket(prices, spec, D0, D1)
+
+
+def test_negative_custom_weight_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0], "BBB": [100.0, 105.0]})
+    with pytest.raises(ComputationError, match="negative"):
+        compute_basket(
+            prices, basket({"AAA": -1.0, "BBB": 2.0}, weighting="custom"), D0, D1
+        )
+
+
+def test_zero_total_custom_weight_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0], "BBB": [100.0, 105.0]})
+    with pytest.raises(ComputationError, match="sum to zero"):
+        compute_basket(
+            prices, basket({"AAA": 0.0, "BBB": 0.0}, weighting="custom"), D0, D1
+        )
+
+
+def test_zero_weight_ticker_has_no_effect():
+    prices = frame({"AAA": [100.0, 200.0], "BBB": [100.0, 110.0]})
+    result = compute_basket(
+        prices, basket({"AAA": 0.0, "BBB": 1.0}, weighting="custom"), D0, D1
+    )
+
+    assert result.metrics["total_return_pct"] == pytest.approx(10.0)
+    aaa = next(item for item in result.constituents if item["ticker"] == "AAA")
+    assert aaa["status"] == "zero_weight"
+    assert any("weight is zero" in warning for warning in result.warnings)
+
+
+def test_single_stock_basket_works_with_warning():
+    prices = frame({"AAA": [100.0, 150.0]})
+    result = compute_basket(prices, basket(["AAA"]), D0, D1)
+
+    assert result.metrics["total_return_pct"] == pytest.approx(50.0)
+    assert any("Single-stock basket" in warning for warning in result.warnings)
+
+
+def test_start_after_or_equal_to_end_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0]})
+    with pytest.raises(ComputationError, match="before"):
+        compute_basket(prices, basket(["AAA"]), D1, D1)
+    with pytest.raises(ComputationError, match="before"):
+        compute_basket(prices, basket(["AAA"]), D1, D0)
+
+
+def test_single_trading_day_in_range_is_rejected():
+    prices = frame({"AAA": [100.0]}, dates=[D0])
+    # The requested range is valid (start < end) but contains one price date.
+    with pytest.raises(ComputationError, match="two trading days"):
+        compute_basket(prices, basket(["AAA"]), D0, D1)
+
+
+def test_invalid_mode_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0]})
+    with pytest.raises(ComputationError, match="display mode"):
+        compute_basket(prices, basket(["AAA"]), D0, D1, mode="bogus")
+
+
+# ----------------------------------------------------------------------
+# compare_baskets-level behavior
+# ----------------------------------------------------------------------
+def test_compare_rejects_empty_basket_list():
+    prices = frame({"AAA": [100.0, 110.0]})
+    with pytest.raises(ComputationError, match="at least one basket"):
+        compare_baskets(prices, [], D0, D1)
+
+
+def test_compare_rejects_equal_or_reversed_dates():
+    prices = frame({"AAA": [100.0, 110.0]})
+    spec = basket(["AAA"])
+    with pytest.raises(ComputationError, match="before"):
+        compare_baskets(prices, [spec], D1, D1)
+    with pytest.raises(ComputationError, match="before"):
+        compare_baskets(prices, [spec], D1, D0)
+
+
+def test_compare_clamps_dates_to_dataset_bounds():
+    prices = frame({"AAA": [100.0, 110.0, 120.0]}, dates=[D0, D1, D2])
+    result = compare_baskets(prices, [basket(["AAA"])], "2000-01-01", "2030-01-01")
+
+    assert result["range"]["effective_start"] == D0
+    assert result["range"]["effective_end"] == D2
+    assert any("first available date" in warning for warning in result["warnings"])
+    assert any("last available date" in warning for warning in result["warnings"])
+
+
+def test_compare_rejects_range_outside_dataset():
+    prices = frame({"AAA": [100.0, 110.0]})
+    with pytest.raises(ComputationError, match="outside the dataset"):
+        compare_baskets(prices, [basket(["AAA"])], "2000-01-01", "2001-01-01")
+
+
+def test_compare_isolates_per_basket_errors():
+    prices = frame({"AAA": [100.0, 110.0]})
+    good = basket(["AAA"], name="Good", basket_id="good")
+    empty = basket([], name="Empty", basket_id="empty")
+    result = compare_baskets(prices, [good, empty], D0, D1)
+
+    assert len(result["series"]) == 1
+    assert result["series"][0]["id"] == "good"
+    assert len(result["errors"]) == 1
+    assert result["errors"][0]["id"] == "empty"
