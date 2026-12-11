@@ -5,6 +5,7 @@ __pycache__/
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm
+stocks.sqlite
 ingestion/*.sqlite
 .pytest_cache/
 app/data/
