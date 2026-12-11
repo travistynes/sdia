@@ -35,13 +35,19 @@ def basket(
     weighting: str = "equal",
     name: str = "Test basket",
     basket_id: str = "test",
+    rebalance: str = "quarterly",
 ) -> BasketSpec:
     if isinstance(tickers, dict):
         specs = tuple(TickerSpec(ticker, weight) for ticker, weight in tickers.items())
     else:
         specs = tuple(TickerSpec(ticker) for ticker in tickers)
     return BasketSpec(
-        id=basket_id, name=name, color="#2563eb", weighting=weighting, tickers=specs
+        id=basket_id,
+        name=name,
+        color="#2563eb",
+        weighting=weighting,
+        tickers=specs,
+        rebalance=rebalance,
     )
 
 
@@ -170,7 +176,7 @@ def test_non_positive_and_nan_prices_are_ignored():
     assert aaa["observations"] == 2
 
 
-def test_late_lister_moves_effective_start_and_warns():
+def test_late_lister_enters_without_moving_index_start():
     prices = frame(
         {
             "AAA": [100.0, 110.0, 121.0, 133.1],
@@ -179,11 +185,19 @@ def test_late_lister_moves_effective_start_and_warns():
     )
     result = compute_basket(prices, basket(["AAA", "LATE"]), D0, D3)
 
-    assert result.metrics["start_date"] == D2
-    assert result.dates[0] == date(2020, 1, 6)
-    assert result.display_values.tolist() == pytest.approx([0.0, 15.0])
-    assert any("Effective start moved to 2020-01-06" in warning for warning in result.warnings)
-    assert any("LATE" in warning for warning in result.warnings)
+    assert result.metrics["start_date"] == D0
+    assert result.metrics["end_date"] == D3
+    assert result.dates[0] == date(2020, 1, 2)
+    assert result.display_values.tolist() == pytest.approx([0.0, 10.0, 21.0, 39.15])
+    assert result.additions == [
+        {"ticker": "LATE", "date": D2, "weight_pct": 50.0}
+    ]
+    late = next(item for item in result.constituents if item["ticker"] == "LATE")
+    assert late["entry_date"] == D2
+    assert late["entry_weight_pct"] == pytest.approx(50.0)
+    assert late["initial_member"] is False
+    assert any("added on 2020-01-06" in warning for warning in result.warnings)
+    assert any("1 of 2 constituents" in warning for warning in result.warnings)
 
 
 def test_ticker_without_window_data_is_excluded_and_weights_renormalized():
@@ -211,7 +225,7 @@ def test_missing_column_does_not_crash():
     assert absent["status"] == "no_data"
 
 
-def test_delisted_ticker_is_held_constant_with_warning():
+def test_delisted_ticker_exits_and_reallocates():
     prices = frame(
         {
             "AAA": [100.0, 110.0, 121.0, 133.1, 146.41, 161.051],
@@ -222,8 +236,106 @@ def test_delisted_ticker_is_held_constant_with_warning():
     result = compute_basket(prices, basket(["AAA", "OLD"]), D0, "2020-01-09")
 
     old = next(item for item in result.constituents if item["ticker"] == "OLD")
-    assert old["status"] == "included"
-    assert any("carried forward" in warning for warning in result.warnings)
+    aaa = next(item for item in result.constituents if item["ticker"] == "AAA")
+    assert old["status"] == "exited"
+    assert old["exit_date"] == D1
+    assert old["exit_weight_pct"] == pytest.approx(50.0)
+    assert old["active_at_end"] is False
+    assert old["weight"] == pytest.approx(0.0)
+    assert aaa["active_at_end"] is True
+    assert aaa["weight_pct"] == pytest.approx(100.0)
+    assert result.exits == [{"ticker": "OLD", "date": D1, "weight_pct": 50.0}]
+    assert result.display_values.tolist() == pytest.approx(
+        [0.0, 10.0, 21.0, 33.1, 46.41, 61.051]
+    )
+    assert result.weight_summary["exited_constituent_count"] == 1
+    assert result.weight_summary["active_at_end_count"] == 1
+    assert any("left after 2020-01-03" in warning for warning in result.warnings)
+
+
+def test_exit_rebalances_remaining_constituents_to_equal_weight():
+    dates = [D0, D1, D2, D3]
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 121.0, 133.1],
+            "GONE": [100.0, 100.0, 100.0, None],
+            "CCC": [100.0, 110.0, 121.0, 133.1],
+        },
+        dates=dates,
+    )
+    result = compute_basket(
+        prices, basket(["AAA", "GONE", "CCC"], rebalance="none"), D0, D3
+    )
+
+    assert result.display_values.tolist() == pytest.approx([0.0, 6.666667, 14.0, 25.4])
+    assert result.exits == [
+        {"ticker": "GONE", "date": D2, "weight_pct": 29.2398}
+    ]
+    weights = {item["ticker"]: item["weight_pct"] for item in result.constituents}
+    assert weights["AAA"] == pytest.approx(50.0)
+    assert weights["CCC"] == pytest.approx(50.0)
+    assert weights["GONE"] == pytest.approx(0.0)
+    assert result.weight_summary["active_at_end_count"] == 2
+
+
+def test_custom_weights_renormalize_when_a_constituent_exits():
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 120.0, 132.0],
+            "GONE": [50.0, 55.0, 60.0, None],
+        }
+    )
+    result = compute_basket(
+        prices,
+        basket({"AAA": 2.0, "GONE": 1.0}, weighting="custom", rebalance="none"),
+        D0,
+        D3,
+    )
+
+    gone = next(item for item in result.constituents if item["ticker"] == "GONE")
+    aaa = next(item for item in result.constituents if item["ticker"] == "AAA")
+    assert result.exits[0]["weight_pct"] == pytest.approx(33.3333)
+    assert gone["exit_weight_pct"] == pytest.approx(33.3333)
+    assert gone["weight_pct"] == pytest.approx(0.0)
+    assert aaa["weight_pct"] == pytest.approx(100.0)
+    assert result.display_values.tolist() == pytest.approx([0.0, 10.0, 20.0, 32.0])
+
+
+def test_new_constituent_can_enter_after_previous_holdings_exit():
+    dates = [D0, D1, D2, D3, D4]
+    prices = frame(
+        {
+            "OLD": [100.0, 110.0, None, None, None],
+            "NEW": [None, None, 50.0, 55.0, 60.5],
+        },
+        dates=dates,
+    )
+    result = compute_basket(
+        prices, basket(["OLD", "NEW"], rebalance="none"), D0, D4
+    )
+
+    assert result.display_values.tolist() == pytest.approx([0.0, 10.0, 10.0, 21.0, 33.1])
+    assert result.exits == [{"ticker": "OLD", "date": D1, "weight_pct": 100.0}]
+    assert result.additions == [{"ticker": "NEW", "date": D2, "weight_pct": 100.0}]
+    assert result.weight_summary["active_at_end_count"] == 1
+    assert result.weight_summary["exited_constituent_count"] == 1
+
+
+def test_all_constituents_exit_and_index_holds_cash_to_requested_end():
+    dates = [D0, D1, D2, D3, D4]
+    prices = frame({"AAA": [100.0, 110.0, None, None, None]}, dates=dates)
+    result = compute_basket(
+        prices, basket(["AAA"], rebalance="none"), D0, D4
+    )
+
+    assert result.metrics["start_date"] == D0
+    assert result.metrics["end_date"] == D4
+    assert result.index_values.tolist() == pytest.approx([1.0, 1.1, 1.1, 1.1, 1.1])
+    assert result.exits == [{"ticker": "AAA", "date": D1, "weight_pct": 100.0}]
+    assert result.weight_summary["active_at_end_count"] == 0
+    assert result.weight_summary["exited_constituent_count"] == 1
+    assert result.weight_summary["equal_weight_pct"] is None
+    assert any("held flat" in warning for warning in result.warnings)
 
 
 def test_large_internal_gap_warns():
@@ -235,7 +347,7 @@ def test_large_internal_gap_warns():
     assert any("32-day gap" in warning for warning in result.warnings)
 
 
-def test_assets_with_different_start_dates_align_with_nulls_in_compare():
+def test_late_constituents_share_the_common_index_start():
     prices = frame(
         {
             "AAA": [100.0, 110.0, 121.0, 133.1],
@@ -247,11 +359,120 @@ def test_assets_with_different_start_dates_align_with_nulls_in_compare():
     result = compare_baskets(prices, [early, late], D0, D3)
 
     assert result["dates"][0] == D0
-    assert result["series"][0]["values"][0] == pytest.approx(0.0)
-    assert result["series"][1]["values"][0] is None
-    assert result["series"][1]["values"][1] is None
-    assert result["series"][1]["values"][2] == pytest.approx(0.0)
-    assert result["series"][1]["metrics"]["start_date"] == D2
+    assert result["series"][0]["values"] == pytest.approx([0.0, 10.0, 21.0, 33.1])
+    assert result["series"][1]["values"] == pytest.approx([0.0, 10.0, 21.0, 39.15])
+    assert all(value is not None for value in result["series"][1]["values"])
+    assert result["series"][1]["metrics"]["start_date"] == D0
+    assert result["series"][1]["additions"][0]["ticker"] == "LATE"
+
+
+def test_late_entry_is_continuous_and_changes_subsequent_portfolio_performance():
+    dates = [D0, D1, D2, D3, D4]
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 120.0, 132.0, 145.2],
+            "BBB": [None, None, 50.0, 60.0, 66.0],
+        },
+        dates=dates,
+    )
+    result = compute_basket(
+        prices, basket(["AAA", "BBB"], rebalance="none"), D0, D4
+    )
+    a_only = compute_basket(
+        prices[["AAA"]].dropna(), basket(["AAA"], rebalance="none"), D0, D4
+    )
+
+    # Before BBB enters, the index is exactly AAA's performance.
+    assert result.index_values[:3].tolist() == pytest.approx(
+        a_only.index_values[:3].tolist()
+    )
+    # The entry date itself is continuous: no jump from adding the constituent.
+    assert result.index_values[2] == pytest.approx(1.20)
+    assert result.display_values.tolist() == pytest.approx([0.0, 10.0, 20.0, 38.0, 51.8])
+    assert result.additions == [{"ticker": "BBB", "date": D2, "weight_pct": 50.0}]
+    assert result.metrics["start_date"] == D0
+    assert result.metrics["end_date"] == D4
+
+
+def test_quarterly_rebalance_resets_equal_weights_without_a_jump():
+    dates = ["2020-03-30", "2020-03-31", "2020-04-01", "2020-04-02"]
+    prices = frame(
+        {"AAA": [100.0, 200.0, 200.0, 100.0], "BBB": [100.0, 100.0, 100.0, 100.0]},
+        dates=dates,
+    )
+    result = compute_basket(prices, basket(["AAA", "BBB"]), dates[0], dates[-1])
+
+    assert result.weight_summary["rebalance"] == "quarterly"
+    assert result.weight_summary["rebalance_count"] == 1
+    # Drift to 2/3 AAA by 31 Mar. The 1 Apr rebalance keeps the level at 1.5
+    # but resets the holdings to 50/50, so AAA's next 50% fall hurts less.
+    assert result.index_values.tolist() == pytest.approx([1.0, 1.5, 1.5, 1.125])
+    assert result.display_values.tolist() == pytest.approx([0.0, 50.0, 50.0, 12.5])
+
+
+def test_no_periodic_rebalance_allows_weights_to_drift():
+    dates = ["2020-03-30", "2020-03-31", "2020-04-01", "2020-04-02"]
+    prices = frame(
+        {"AAA": [100.0, 200.0, 200.0, 100.0], "BBB": [100.0, 100.0, 100.0, 100.0]},
+        dates=dates,
+    )
+    result = compute_basket(
+        prices, basket(["AAA", "BBB"], rebalance="none"), dates[0], dates[-1]
+    )
+
+    assert result.weight_summary["rebalance"] == "none"
+    assert result.weight_summary["rebalance_count"] == 0
+    assert result.index_values.tolist() == pytest.approx([1.0, 1.5, 1.5, 1.0])
+
+
+def test_monthly_rebalance_uses_first_trading_day_of_the_month():
+    dates = ["2020-01-30", "2020-01-31", "2020-02-03", "2020-02-04"]
+    prices = frame(
+        {"AAA": [100.0, 200.0, 200.0, 100.0], "BBB": [100.0, 100.0, 100.0, 100.0]},
+        dates=dates,
+    )
+    result = compute_basket(
+        prices, basket(["AAA", "BBB"], rebalance="monthly"), dates[0], dates[-1]
+    )
+
+    assert result.weight_summary["rebalance_count"] == 1
+    assert result.index_values.tolist() == pytest.approx([1.0, 1.5, 1.5, 1.125])
+
+
+def test_late_constituent_uses_custom_target_weights_on_entry():
+    prices = frame(
+        {
+            "AAA": [100.0, 110.0, 120.0, 132.0],
+            "BBB": [None, None, 50.0, 60.0],
+        }
+    )
+    result = compute_basket(
+        prices,
+        basket({"AAA": 2.0, "BBB": 1.0}, weighting="custom", rebalance="none"),
+        D0,
+        D3,
+    )
+
+    assert result.additions == [
+        {"ticker": "BBB", "date": D2, "weight_pct": 33.3333}
+    ]
+    bbb = next(item for item in result.constituents if item["ticker"] == "BBB")
+    aaa = next(item for item in result.constituents if item["ticker"] == "AAA")
+    assert bbb["entry_weight_pct"] == pytest.approx(33.3333)
+    assert aaa["entry_weight_pct"] == pytest.approx(100.0)
+    assert aaa["weight_pct"] == pytest.approx(66.6667)
+    assert bbb["weight_pct"] == pytest.approx(33.3333)
+    assert result.display_values.tolist() == pytest.approx([0.0, 10.0, 20.0, 36.0])
+    assert any("Custom weights normalized" in warning for warning in result.warnings)
+
+
+def test_invalid_rebalance_frequency_is_rejected():
+    prices = frame({"AAA": [100.0, 110.0]})
+    with pytest.raises(ComputationError, match="rebalance"):
+        compute_basket(
+            prices, basket(["AAA"], rebalance="weekly"), D0, D1
+        )
+
 
 
 # ----------------------------------------------------------------------

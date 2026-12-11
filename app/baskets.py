@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.returns import DEFAULT_REBALANCE, REBALANCE_MODES
+
 PALETTE = [
     "#2563eb",
     "#dc2626",
@@ -76,6 +78,7 @@ class BasketStore:
                     "name": seed["name"],
                     "color": PALETTE[index % len(PALETTE)],
                     "weighting": seed["weighting"],
+                    "rebalance": DEFAULT_REBALANCE,
                     "tickers": [
                         {"ticker": ticker, "weight": 1.0, "excluded": False}
                         for ticker in seed["tickers"]
@@ -103,6 +106,11 @@ class BasketStore:
                 f"Basket store at {self.path} has an unexpected format."
             )
         raw.setdefault("format_version", 1)
+        for basket in raw["baskets"]:
+            if not isinstance(basket, dict):
+                continue
+            if basket.get("rebalance") not in REBALANCE_MODES:
+                basket["rebalance"] = DEFAULT_REBALANCE
         return raw
 
     def _write_locked(self, state: dict[str, Any]) -> None:
@@ -159,6 +167,7 @@ class BasketStore:
         weighting: str,
         tickers: list[dict[str, Any]],
         color: str | None = None,
+        rebalance: str = DEFAULT_REBALANCE,
     ) -> dict[str, Any]:
         with self._lock:
             state = self._read_locked()
@@ -168,6 +177,7 @@ class BasketStore:
                 "name": name,
                 "color": color or self._next_color(baskets),
                 "weighting": weighting,
+                "rebalance": rebalance,
                 "tickers": tickers,
                 "created_at": _now(),
                 "updated_at": _now(),
@@ -183,6 +193,7 @@ class BasketStore:
         weighting: str,
         tickers: list[dict[str, Any]],
         color: str | None = None,
+        rebalance: str = DEFAULT_REBALANCE,
     ) -> dict[str, Any]:
         with self._lock:
             state = self._read_locked()
@@ -190,6 +201,7 @@ class BasketStore:
                 if basket["id"] == basket_id:
                     basket["name"] = name
                     basket["weighting"] = weighting
+                    basket["rebalance"] = rebalance
                     basket["tickers"] = tickers
                     if color:
                         basket["color"] = color
@@ -227,6 +239,7 @@ class BasketStore:
                 "name": name,
                 "color": self._next_color(state["baskets"]),
                 "weighting": source["weighting"],
+                "rebalance": source.get("rebalance", DEFAULT_REBALANCE),
                 "tickers": [dict(ticker) for ticker in source["tickers"]],
                 "created_at": _now(),
                 "updated_at": _now(),

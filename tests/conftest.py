@@ -103,6 +103,16 @@ MARKET = {
             "2020-01-09": 12.0,
         },
     },
+    "EXIT": {
+        "name": "Exit Corp",
+        "sector": "Energy",
+        "prices": {
+            "2020-01-02": 30.0,
+            "2020-01-03": 33.0,
+            "2020-01-06": 36.3,
+            "2020-01-07": 39.93,
+        },
+    },
     "NODATA": {
         "name": "No Data Inc",
         "sector": "Materials",

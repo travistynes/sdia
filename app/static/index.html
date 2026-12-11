@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261210a" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261211c" />
   </head>
   <body>
     <header class="app-header">
@@ -80,8 +80,8 @@
           </div>
           <div class="basket-list" id="basket-list"></div>
           <p class="panel-tip">
-            Tip: duplicate a basket, then exclude a holding such as AAPL to see its
-            contribution to the comparison.
+            Tip: duplicate a basket, exclude a holding such as AAPL, or change its
+            rebalance schedule. Late constituents join when data first becomes available.
           </p>
         </aside>
 
@@ -125,9 +125,11 @@
             </div>
             <p class="disclaimer">
               Dataset-derived basket returns using split/dividend-adjusted closes
-              (<code>adj_close</code>). These are not official benchmark indices. Missing
-              prices are carried forward; unusable tickers are excluded and weights are
-              re-normalized.
+              (<code>adj_close</code>). Constituents enter when their first price becomes
+              available and leave if their price history ends before the period ends;
+              additions, exits, and periodic rebalances adjust holdings without changing
+              the index level. These are not official benchmark indices. Missing prices
+              are carried forward after entry.
             </p>
           </section>
 
@@ -205,17 +207,33 @@
                 <input type="radio" name="weighting" value="equal" />
                 <span>
                   <strong>Equal weight</strong>
-                  <small>Every included stock gets the same share.</small>
+                  <small>Every active stock gets the same share; late entrants join when data begins.</small>
                 </span>
               </label>
               <label class="weighting-option">
                 <input type="radio" name="weighting" value="custom" />
                 <span>
                   <strong>Custom weights</strong>
-                  <small>Enter relative weights; they are normalized to 100%.</small>
+                  <small>Relative weights are normalized across the active constituents.</small>
                 </span>
               </label>
             </fieldset>
+
+            <label class="field rebalance-field">
+              <span class="field-label">Rebalancing</span>
+              <select id="editor-rebalance">
+                <option value="none">No periodic rebalance</option>
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="annual">Annual</option>
+              </select>
+              <span class="field-hint">
+                New constituents trigger a rebalance when they enter; departing
+                constituents are removed and their proceeds reallocated. Periodic
+                rebalances reset active holdings to target weights on the first
+                trading day of each period.
+              </span>
+            </label>
 
             <div class="search-block">
               <label class="field">
@@ -267,6 +285,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261210a"></script>
+    <script src="/static/app.js?v=20261211c"></script>
   </body>
 </html>

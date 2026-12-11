@@ -684,6 +684,7 @@ button:focus-visible {
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(248px, 1fr));
+  align-items: start;
   gap: 12px;
   margin-top: 13px;
 }
@@ -1254,6 +1255,16 @@ button:focus-visible {
 .field input,
 .field select {
   width: 100%;
+}
+
+.field-hint {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.rebalance-field {
+  margin-top: 14px;
 }
 
 .swatches {

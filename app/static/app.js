@@ -17,6 +17,12 @@ const PALETTE = [
 ];
 const MAX_COMPARE = 10;
 const SVG_NS = "http://www.w3.org/2000/svg";
+const REBALANCE_LABELS = {
+  none: "No periodic rebalance",
+  monthly: "Monthly rebalance",
+  quarterly: "Quarterly rebalance",
+  annual: "Annual rebalance",
+};
 
 /* ------------------------------------------------------------------ */
 /* DOM                                                                 */
@@ -52,6 +58,7 @@ const dom = {
   editorTitle: $("#editor-title"),
   editorClose: $("#editor-close"),
   editorName: $("#editor-name"),
+  editorRebalance: $("#editor-rebalance"),
   editorError: $("#editor-error"),
   editorDelete: $("#editor-delete"),
   editorCancel: $("#editor-cancel"),
@@ -388,6 +395,9 @@ function bindEvents() {
   dom.editorName.addEventListener("input", () => {
     if (state.editor) state.editor.name = dom.editorName.value;
   });
+  dom.editorRebalance.addEventListener("change", () => {
+    if (state.editor) state.editor.rebalance = dom.editorRebalance.value;
+  });
 
   $$('input[name="weighting"]').forEach((input) => {
     input.addEventListener("change", () => {
@@ -542,6 +552,7 @@ async function refresh() {
       name: basket.name,
       color: colorOf(basket),
       weighting: basket.weighting,
+      rebalance: basket.rebalance || "quarterly",
       tickers: basket.tickers,
     })),
   };
@@ -805,13 +816,21 @@ function renderMetricCards() {
     const used = summary.included_count ?? 0;
     const requested = summary.requested_count ?? used;
     const excluded = summary.excluded_by_user_count ?? 0;
-    const weighting = series.weighting === "custom" ? "Custom weights" : "Equal weight";
+    const added = summary.added_constituent_count ?? 0;
+    const exited = summary.exited_constituent_count ?? 0;
+    const rebalance =
+      summary.rebalance_label ||
+      REBALANCE_LABELS[series.rebalance] ||
+      REBALANCE_LABELS.quarterly;
+    const weighting = series.weighting === "custom" ? "Custom" : "Equal";
+    const weightingLabel =
+      series.weighting === "custom" ? "Custom weights" : "Equal weight";
     cards.push(`
       <article class="metric-card" style="--c:${colorOf({ ...series, color: series.color })}">
         <div class="metric-head">
           <span class="series-dot" style="--c:${series.color}"></span>
           <h3 title="${escapeHtml(series.name)}">${escapeHtml(series.name)}</h3>
-          <span class="metric-badge">${weighting}</span>
+          <span class="metric-badge" title="${weightingLabel}">${weighting}</span>
         </div>
         <div class="metric-total ${totalClass}">${fmtPct(metrics.total_return_pct)}</div>
         <p class="metric-period">${formatDate(metrics.start_date)} → ${formatDate(
@@ -842,8 +861,10 @@ function renderMetricCards() {
         </dl>
         <p class="metric-foot">
           ${used} of ${requested} constituent${requested === 1 ? "" : "s"} used${
+            added ? ` · ${added} added over time` : ""
+          }${exited ? ` · ${exited} left over time` : ""}${
             excluded ? ` · ${excluded} excluded` : ""
-          }
+          } · ${rebalance}
         </p>
         ${warningBlock}
       </article>`);
@@ -1476,6 +1497,7 @@ function openEditor(basketId) {
     id: basket?.id || null,
     name: basket?.name || "",
     weighting: basket?.weighting || "equal",
+    rebalance: basket?.rebalance || "quarterly",
     color: basket ? colorOf(basket) : nextColor(),
     tickers: basket ? basket.tickers.map(normalizeEditorTicker) : [],
     search: "",
@@ -1486,6 +1508,7 @@ function openEditor(basketId) {
   dom.editorDelete.hidden = !basket;
   dom.editorName.value = state.editor.name;
   dom.editorName.placeholder = "e.g. Quality compounders";
+  dom.editorRebalance.value = state.editor.rebalance;
   dom.search.value = "";
   dom.sector.value = "";
   $$('input[name="weighting"]').forEach((input) => {
@@ -1815,6 +1838,7 @@ async function saveEditor(event) {
   const payload = {
     name,
     weighting: state.editor.weighting,
+    rebalance: state.editor.rebalance || "quarterly",
     color: state.editor.color,
     tickers: state.editor.tickers.map((ticker) => ({
       ticker: ticker.ticker,

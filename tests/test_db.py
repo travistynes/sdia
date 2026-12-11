@@ -45,7 +45,7 @@ def test_price_matrix_loads_adjusted_closes(fixture_db: Path):
     database = StockDatabase(fixture_db)
     prices = database.prices()
 
-    assert prices.shape == (7, 6)
+    assert prices.shape == (7, 7)
     assert "AAA" in prices.columns
     assert prices.loc["2020-01-02", "AAA"] == pytest.approx(100.0)
     assert prices.loc["2020-01-09", "LATE"] == pytest.approx(24.2)
@@ -99,3 +99,41 @@ def test_real_database_supports_dashboard_comparison():
         ]
         assert sum(item["weight"] for item in included) == pytest.approx(1.0)
     assert "not official benchmark indices" in result["disclaimer"]
+
+    # The evolving-index example: MSFT is available for the full ten years,
+    # while PLTR enters on its first trading date without resetting the index.
+    msft_pltr = BasketSpec(
+        id="msft-pltr",
+        name="MSFT + PLTR",
+        color="#2563eb",
+        weighting="equal",
+        tickers=(TickerSpec("MSFT"), TickerSpec("PLTR")),
+        rebalance="quarterly",
+    )
+    ten_year = compare_baskets(
+        prices, [msft_pltr], "2016-12-08", "2026-12-07", mode="pct"
+    )
+    evolving = ten_year["series"][0]
+    assert evolving["metrics"]["start_date"] == "2016-12-08"
+    assert evolving["metrics"]["end_date"] == "2026-12-07"
+    assert evolving["weight_summary"]["initial_constituent_count"] == 1
+    assert evolving["additions"] == [
+        {"ticker": "PLTR", "date": "2020-09-30", "weight_pct": 50.0}
+    ]
+    assert all(value is not None for value in evolving["values"])
+
+    msft_only = BasketSpec(
+        id="msft-only",
+        name="MSFT",
+        color="#dc2626",
+        weighting="equal",
+        tickers=(TickerSpec("MSFT"),),
+        rebalance="quarterly",
+    )
+    baseline = compare_baskets(
+        prices, [msft_only], "2016-12-08", "2026-12-07", mode="pct"
+    )["series"][0]
+    entry_index = ten_year["dates"].index("2020-09-30")
+    assert evolving["values"][entry_index] == pytest.approx(
+        baseline["values"][entry_index]
+    )

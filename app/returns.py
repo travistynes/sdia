@@ -3,15 +3,23 @@
 Conventions
 -----------
 * Prices are split/dividend-adjusted closes (``adj_close``).
-* A basket is a buy-and-hold portfolio of its usable constituents. Each
-  constituent is normalized to 1.0 on the basket's effective start date and
-  weighted according to the basket's weighting mode.
-* Missing constituent prices are carried forward from their last observation.
-  Constituents without usable prices are excluded explicitly and the
-  remaining weights are re-normalized.
-* A basket's effective start is the latest first-available price date among its
-  constituents. This avoids look-ahead/short-history bias when a recently
-  listed stock is added to a basket.
+* A basket is an evolving portfolio. Constituents enter the basket when their
+  first valid price becomes available inside the requested window; a
+  constituent that lists later does not shorten the index history.
+* The index starts on the first date on which at least one constituent has a
+  valid price, and always runs to the requested end date.
+* Additions and periodic rebalances reset the active holdings to target
+  weights. Rebalancing uses the current portfolio value, so the index level is
+  continuous across every event.
+* Missing constituent prices after entry are carried forward from their last
+  observation. A constituent whose data ends before the window end exits at its
+  last close; its value is reallocated to the remaining constituents, or held
+  as flat cash if all constituents have exited.
+* Constituents without usable prices are excluded explicitly and weights are
+  re-normalized across the remaining constituents.
+* Equal weight means equal weight across currently active constituents. Custom
+  weights are normalized across currently active constituents, so a late
+  constituent's weight is temporarily redistributed until it enters.
 * Output values are either percentage return (starts at 0%), growth of
   $10,000, or a base-100 index. All are dataset-derived, not official indices.
 """
@@ -27,6 +35,14 @@ import numpy as np
 import pandas as pd
 
 WEIGHTING_MODES = ("equal", "custom")
+REBALANCE_MODES = ("none", "monthly", "quarterly", "annual")
+DEFAULT_REBALANCE = "quarterly"
+REBALANCE_LABELS = {
+    "none": "No periodic rebalance",
+    "monthly": "Monthly rebalance",
+    "quarterly": "Quarterly rebalance",
+    "annual": "Annual rebalance",
+}
 MODE_LABELS = {
     "pct": "% return",
     "growth_10k": "Growth of $10,000",
@@ -56,6 +72,7 @@ class BasketSpec:
     color: str
     weighting: str
     tickers: Sequence[TickerSpec]
+    rebalance: str = DEFAULT_REBALANCE
 
 
 @dataclass
@@ -64,6 +81,7 @@ class BasketResult:
     name: str
     color: str
     weighting: str
+    rebalance: str
     dates: list[date]
     index_values: np.ndarray
     display_values: np.ndarray
@@ -71,6 +89,8 @@ class BasketResult:
     warnings: list[str]
     constituents: list[dict[str, Any]]
     weight_summary: dict[str, Any]
+    additions: list[dict[str, Any]]
+    exits: list[dict[str, Any]]
 
 
 # ----------------------------------------------------------------------
@@ -128,6 +148,79 @@ def _validate_mode(mode: str) -> None:
 # ----------------------------------------------------------------------
 # Single basket
 # ----------------------------------------------------------------------
+def _validate_rebalance(rebalance: str) -> None:
+    if rebalance not in REBALANCE_LABELS:
+        raise ComputationError(
+            f"Unknown rebalance frequency {rebalance!r}. Choose one of: "
+            f"{', '.join(REBALANCE_MODES)}."
+        )
+
+
+def _add_months(year: int, month: int, months: int) -> tuple[int, int]:
+    total = year * 12 + (month - 1) + months
+    return total // 12, total % 12 + 1
+
+
+def _rebalance_boundaries(
+    start_date: date, end_date: date, frequency: str
+) -> list[date]:
+    """First calendar day of each rebalance period after the index start."""
+    if frequency == "none":
+        return []
+    _validate_rebalance(frequency)
+    year, month = _add_months(start_date.year, start_date.month, 1)
+    if frequency == "quarterly":
+        while month not in (1, 4, 7, 10):
+            year, month = _add_months(year, month, 1)
+    elif frequency == "annual":
+        while month != 1:
+            year, month = _add_months(year, month, 1)
+    step = {"monthly": 1, "quarterly": 3, "annual": 12}[frequency]
+    boundaries: list[date] = []
+    while True:
+        boundary = date(year, month, 1)
+        if boundary > end_date:
+            break
+        boundaries.append(boundary)
+        year, month = _add_months(year, month, step)
+    return boundaries
+
+
+def _map_rebalance_dates(
+    union: pd.DatetimeIndex, boundaries: Sequence[date]
+) -> set[pd.Timestamp]:
+    """Map calendar boundaries to the first available observation on/after them."""
+    dates: set[pd.Timestamp] = set()
+    if len(union) == 0:
+        return dates
+    for boundary in boundaries:
+        position = int(union.searchsorted(pd.Timestamp(boundary), side="left"))
+        # Skip the index start (initial allocation is already at target) and the
+        # final observation (a rebalance there cannot affect the reported return).
+        if 0 < position < len(union) - 1:
+            dates.add(union[position])
+    return dates
+
+
+def _target_weights(
+    tickers: Sequence[str],
+    raw_weights: Mapping[str, float],
+    weighting: str,
+) -> dict[str, float]:
+    """Target weights across the currently active constituents."""
+    if not tickers:
+        raise ComputationError("No active constituents are available for this basket.")
+    if weighting == "equal":
+        weight = 1.0 / len(tickers)
+        return {ticker: weight for ticker in tickers}
+    total = sum(raw_weights[ticker] for ticker in tickers)
+    if total <= 0:
+        raise ComputationError(
+            "Custom weights sum to zero across the currently active constituents."
+        )
+    return {ticker: raw_weights[ticker] / total for ticker in tickers}
+
+
 def compute_basket(
     prices: pd.DataFrame,
     spec: BasketSpec,
@@ -136,7 +229,12 @@ def compute_basket(
     names: Mapping[str, str] | None = None,
     mode: str = "pct",
 ) -> BasketResult:
-    """Compute one basket's daily index series and summary metrics.
+    """Compute one evolving basket's daily index series and summary metrics.
+
+    Constituents enter when their first valid price appears rather than forcing
+    the whole basket to start on the latest first-available date. Additions and
+    periodic rebalances are portfolio events: the current portfolio value is
+    reallocated to target weights without changing the index level.
 
     Raises :class:`ComputationError` with a user-facing message when the basket
     cannot be computed (empty basket, no data, invalid range, ...).
@@ -144,6 +242,7 @@ def compute_basket(
     _validate_mode(mode)
     if spec.weighting not in WEIGHTING_MODES:
         raise ComputationError(f"Unknown weighting mode: {spec.weighting!r}.")
+    _validate_rebalance(spec.rebalance)
     start_date = _coerce_date(start)
     end_date = _coerce_date(end)
     if start_date > end_date:
@@ -208,6 +307,12 @@ def compute_basket(
             ),
             "weight": 0.0,
             "weight_pct": 0.0,
+            "entry_date": None,
+            "entry_weight_pct": None,
+            "exit_date": None,
+            "exit_weight_pct": None,
+            "initial_member": False,
+            "active_at_end": False,
             "status": "included",
             "reason": None,
             "first_date": None,
@@ -241,6 +346,10 @@ def compute_basket(
         info["first_date"] = series.index.min().date().isoformat()
         info["last_date"] = series.index.max().date().isoformat()
         info["observations"] = int(len(series))
+        if len(series) == 1:
+            warnings.append(
+                f"{ticker}: only one valid price observation in the selected window."
+            )
 
         if raw_weights.get(ticker, 0.0) <= 0:
             info["status"] = "zero_weight"
@@ -269,145 +378,236 @@ def compute_basket(
             "selected window."
         )
 
-    basket_start = max(series.index.min() for series in series_by_ticker.values())
-
-    # Drop candidates that have no prices at/after the effective basket start.
-    effective_tickers: list[str] = []
-    for ticker in list(series_by_ticker):
-        series = series_by_ticker[ticker]
-        if series.index.max() < basket_start:
-            info = info_by_ticker[ticker]
-            info["status"] = "no_data"
-            info["reason"] = (
-                f"No prices on or after the effective start {basket_start.date().isoformat()}."
-            )
-            warnings.append(
-                f"{ticker}: no prices on or after the effective start "
-                f"{basket_start.date().isoformat()}; excluded from the basket."
-            )
-            continue
-        effective_tickers.append(ticker)
-
-    if not effective_tickers:
-        raise ComputationError(
-            "None of the basket's tickers have prices at or after the effective basket "
-            "start date."
-        )
-
-    first_window_day = window.index.min()
-    late_tickers = [
-        ticker
-        for ticker in effective_tickers
-        if series_by_ticker[ticker].index.min() > first_window_day
-    ]
-    if basket_start > first_window_day and late_tickers:
-        verb = "has" if len(late_tickers) == 1 else "have"
-        warnings.append(
-            f"Effective start moved to {basket_start.date().isoformat()} because "
-            f"{', '.join(late_tickers)} {verb} no earlier prices in this window."
-        )
-
-    # Daily date universe: union of usable observations on/after basket start.
-    union_set: set[pd.Timestamp] = set()
-    for ticker in effective_tickers:
-        series = series_by_ticker[ticker]
-        union_set.update(series.index[series.index >= basket_start])
-    union = pd.DatetimeIndex(sorted(union_set))
+    participant_tickers = list(series_by_ticker)
+    index_start = min(series.index.min() for series in series_by_ticker.values())
+    # Use the full market calendar from the index start onward. This preserves
+    # the requested end even if every constituent eventually stops trading.
+    union = window.index[window.index >= index_start]
     if len(union) < 2:
         raise ComputationError(
             "At least two trading days are required to calculate returns. "
             "Choose a wider date range."
         )
 
-    raw_total = sum(raw_weights[ticker] for ticker in effective_tickers)
+    raw_total = sum(raw_weights[ticker] for ticker in participant_tickers)
     if raw_total <= 0:
         raise ComputationError(
             "Custom weights sum to zero after unusable tickers were removed."
         )
-    weights = {ticker: raw_weights[ticker] / raw_total for ticker in effective_tickers}
+
+    # As-of price matrix plus first-entry and last-available dates. Values are
+    # NaN before a constituent enters; after entry, gaps are forward-filled.
+    # A last observation before the end of the calendar marks an exit.
+    price_arrays: dict[str, np.ndarray] = {}
+    entries_by_date: dict[pd.Timestamp, list[str]] = {}
+    exits_by_date: dict[pd.Timestamp, list[str]] = {}
+    for ticker in participant_tickers:
+        series = series_by_ticker[ticker]
+        aligned = series.reindex(union).ffill()
+        entry_date = series.index.min()
+        entry_position = int(union.get_loc(entry_date))
+        after_entry = aligned.iloc[entry_position:].to_numpy(dtype="float64")
+        if not np.isfinite(after_entry).all() or (after_entry <= 0).any():
+            raise ComputationError(
+                f"{ticker}: price series contains invalid values in the selected window."
+            )
+        price_arrays[ticker] = aligned.to_numpy(dtype="float64")
+        entries_by_date.setdefault(entry_date, []).append(ticker)
+        info = info_by_ticker[ticker]
+        info["entry_date"] = entry_date.date().isoformat()
+        info["initial_member"] = entry_date == index_start
+        last_date = series.index.max()
+        if last_date < union[-1]:
+            exits_by_date.setdefault(last_date, []).append(ticker)
+            info["exit_date"] = last_date.date().isoformat()
+
+    initial_all = list(entries_by_date.get(index_start, []))
+    immediate_exits = set(exits_by_date.get(index_start, []))
+    initial_tickers = [
+        ticker for ticker in initial_all if ticker not in immediate_exits
+    ]
+
+    initial_weights = (
+        _target_weights(initial_tickers, raw_weights, spec.weighting)
+        if initial_tickers
+        else {}
+    )
+    active_tickers = list(initial_tickers)
+    units: dict[str, float] = {}
+    for ticker in initial_tickers:
+        price = float(price_arrays[ticker][0])
+        units[ticker] = initial_weights[ticker] / price
+        info_by_ticker[ticker]["entry_weight_pct"] = _round(
+            initial_weights[ticker] * 100.0, 4
+        )
+
+    boundaries = _rebalance_boundaries(
+        index_start.date(), union[-1].date(), spec.rebalance
+    )
+    rebalance_dates = _map_rebalance_dates(union, boundaries)
+
+    index_values = np.empty(len(union), dtype="float64")
+    index_values[0] = 1.0
+    additions: list[dict[str, Any]] = []
+    exits: list[dict[str, Any]] = []
+
+    for position in range(1, len(union)):
+        timestamp = union[position]
+
+        # Mark the portfolio to market. With no holdings, the index is held as
+        # cash at its last level (no artificial return).
+        if active_tickers:
+            value = 0.0
+            for ticker in active_tickers:
+                price = float(price_arrays[ticker][position])
+                if not np.isfinite(price) or price <= 0:
+                    raise ComputationError(
+                        f"{ticker}: no valid price on {timestamp.date().isoformat()}."
+                    )
+                value += units[ticker] * price
+        else:
+            value = float(index_values[position - 1])
+        if not np.isfinite(value) or value <= 0:
+            raise ComputationError("Price data produced invalid basket values.")
+
+        entrants = entries_by_date.get(timestamp, [])
+        exiting = exits_by_date.get(timestamp, [])
+        if entrants or exiting or timestamp in rebalance_dates:
+            preceding = set(active_tickers)
+
+            # Value the departing holdings at their last available close before
+            # removing them. Their proceeds stay inside the portfolio.
+            for ticker in exiting:
+                if ticker not in preceding:
+                    continue
+                holding_value = units[ticker] * float(price_arrays[ticker][position])
+                exit_weight_pct = _round(holding_value / value * 100.0, 4)
+                info_by_ticker[ticker]["exit_weight_pct"] = exit_weight_pct
+                exits.append(
+                    {
+                        "ticker": ticker,
+                        "date": timestamp.date().isoformat(),
+                        "weight_pct": exit_weight_pct,
+                    }
+                )
+
+            new_active = [ticker for ticker in active_tickers if ticker not in exiting]
+            for ticker in entrants:
+                if ticker not in exiting and ticker not in new_active:
+                    new_active.append(ticker)
+            active_tickers = new_active
+
+            if active_tickers:
+                target = _target_weights(active_tickers, raw_weights, spec.weighting)
+                new_units: dict[str, float] = {}
+                for ticker in active_tickers:
+                    price = float(price_arrays[ticker][position])
+                    if not np.isfinite(price) or price <= 0:
+                        raise ComputationError(
+                            f"{ticker}: no valid price on {timestamp.date().isoformat()}."
+                        )
+                    new_units[ticker] = target[ticker] * value / price
+                units = new_units
+                for ticker in entrants:
+                    if ticker not in active_tickers:
+                        continue
+                    entry_weight_pct = _round(target[ticker] * 100.0, 4)
+                    info_by_ticker[ticker]["entry_weight_pct"] = entry_weight_pct
+                    additions.append(
+                        {
+                            "ticker": ticker,
+                            "date": timestamp.date().isoformat(),
+                            "weight_pct": entry_weight_pct,
+                        }
+                    )
+            else:
+                units = {}
+
+        index_values[position] = value
+
+    if not np.isfinite(index_values).all() or index_values[0] <= 0:
+        raise ComputationError("Price data produced invalid basket values.")
+    index_values = index_values / index_values[0]
+
+    dates = [timestamp.date() for timestamp in union]
+    active_at_end = [ticker for ticker in participant_tickers if ticker in active_tickers]
+    active_at_end_set = set(active_at_end)
+
+    if additions:
+        warnings.append(
+            f"Index starts on {index_start.date().isoformat()} with "
+            f"{len(initial_tickers)} of {len(participant_tickers)} constituents; "
+            "later constituents enter when their first valid price becomes available."
+        )
+        for addition in additions:
+            warnings.append(
+                f"{addition['ticker']}: added on {addition['date']} at "
+                f"{addition['weight_pct']:.2f}% target weight."
+            )
+
+    if exits:
+        warnings.append(
+            f"{len(exits)} constituent(s) left the index before the end of the period; "
+            "their value was reallocated to the remaining holdings."
+        )
+        for exit_event in exits:
+            warnings.append(
+                f"{exit_event['ticker']}: left after {exit_event['date']} at "
+                f"{exit_event['weight_pct']:.2f}% of the index value."
+            )
+
+    if not active_at_end:
+        warnings.append(
+            "All constituents have left the index; the remaining value is held flat "
+            f"through {union[-1].date().isoformat()}."
+        )
+
+    if len(participant_tickers) == 1:
+        warnings.append(
+            "Single-stock basket: returns reflect one stock, not a diversified basket."
+        )
+
+    # Final target weights are computed only across holdings still active at the
+    # end. Exited constituents have zero weight after their proceeds are
+    # reallocated.
+    final_weights = (
+        _target_weights(active_at_end, raw_weights, spec.weighting)
+        if active_at_end
+        else {}
+    )
+    for ticker in participant_tickers:
+        info = info_by_ticker[ticker]
+        info["active_at_end"] = ticker in active_at_end_set
+        if ticker in active_at_end_set:
+            info["status"] = "included"
+            info["reason"] = None
+            info["weight"] = _round(final_weights[ticker], 8)
+            info["weight_pct"] = _round(final_weights[ticker] * 100.0, 4)
+        else:
+            info["status"] = "exited"
+            info["reason"] = (
+                f"No prices after {info['exit_date']}; removed from the index."
+                if info["exit_date"]
+                else "No longer active at the end of the period."
+            )
+            info["weight"] = 0.0
+            info["weight_pct"] = 0.0
 
     if spec.weighting == "custom" and abs(raw_total - 1.0) > 1e-9:
         warnings.append(
             f"Custom weights normalized: raw total {raw_total:g} was rescaled to 100%."
         )
-    dropped_count = len(active) - len(effective_tickers)
-    if spec.weighting == "equal" and dropped_count > 0:
+    expected_data_tickers = [
+        ticker_spec
+        for ticker_spec in active
+        if raw_weights.get(ticker_spec.ticker, 0.0) > 0
+    ]
+    dropped_count = len(expected_data_tickers) - len(participant_tickers)
+    if dropped_count > 0:
         warnings.append(
-            f"Equal weights re-normalized across {len(effective_tickers)} usable "
-            f"constituent(s); {dropped_count} active ticker(s) could not be used."
+            f"Target weights are re-normalized across {len(participant_tickers)} "
+            f"usable constituent(s); {dropped_count} active ticker(s) had no usable prices."
         )
-
-    # Build forward-filled price relatives. The full window calendar (rather than
-    # just the union) lets a constituent's last pre-start price seed the fill.
-    calendar = window.index
-    relative_columns: dict[str, pd.Series] = {}
-    for ticker in list(effective_tickers):
-        series = series_by_ticker[ticker]
-        asof = series.reindex(calendar).ffill()
-        norm = asof.loc[basket_start]
-        if pd.isna(norm) or not np.isfinite(norm) or norm <= 0:
-            info = info_by_ticker[ticker]
-            info["status"] = "no_data"
-            info["reason"] = "Could not determine a valid price at the effective start."
-            warnings.append(
-                f"{ticker}: no valid price at the effective start; excluded from the basket."
-            )
-            effective_tickers.remove(ticker)
-            continue
-        relative = asof / float(norm)
-        relative = relative.reindex(union)
-        if relative.isna().any() or not np.isfinite(relative.to_numpy()).all():
-            info = info_by_ticker[ticker]
-            info["status"] = "no_data"
-            info["reason"] = "Price series contains gaps that could not be filled."
-            warnings.append(
-                f"{ticker}: price series contains unfillable gaps; excluded from the basket."
-            )
-            effective_tickers.remove(ticker)
-            continue
-        relative_columns[ticker] = relative
-
-    if not relative_columns:
-        raise ComputationError(
-            "None of the basket's tickers have a usable price series in this window."
-        )
-
-    raw_total = sum(raw_weights[ticker] for ticker in effective_tickers)
-    weights = {ticker: raw_weights[ticker] / raw_total for ticker in effective_tickers}
-
-    relatives = pd.DataFrame(relative_columns, index=union)
-    weighted = relatives.mul(pd.Series(weights, dtype="float64"), axis=1)
-    index_series = weighted.sum(axis=1).astype("float64")
-    index_values = index_series.to_numpy(dtype="float64")
-    if not np.isfinite(index_values).all() or index_values[0] <= 0:
-        raise ComputationError("Price data produced invalid basket values.")
-    # Guarantee an exact 1.0 base (floating point drift from weighted sums).
-    index_values = index_values / index_values[0]
-
-    dates = [timestamp.date() for timestamp in union]
-
-    # Warn if a constituent's last price had to be carried forward materially.
-    for ticker in effective_tickers:
-        last_date = series_by_ticker[ticker].index.max()
-        gap_days = (union[-1] - last_date).days
-        if gap_days > 5:
-            warnings.append(
-                f"{ticker}: no prices after {last_date.date().isoformat()}; "
-                "its last price was carried forward."
-            )
-
-    if len(effective_tickers) == 1:
-        warnings.append(
-            "Single-stock basket: returns reflect one stock, not a diversified basket."
-        )
-
-    # Finalize constituent statuses / normalized weights.
-    for ticker in effective_tickers:
-        info = info_by_ticker[ticker]
-        info["status"] = "included"
-        info["reason"] = None
-        info["weight"] = _round(weights[ticker], 8)
-        info["weight_pct"] = _round(weights[ticker] * 100.0, 4)
 
     total_return = index_values[-1] / index_values[0] - 1.0
     calendar_days = (dates[-1] - dates[0]).days
@@ -435,27 +635,30 @@ def compute_basket(
     }
 
     excluded_by_user = sum(1 for t in requested if t.excluded)
-    missing_data = sum(
-        1 for info in constituents if info["status"] == "no_data"
-    )
-    zero_weight = sum(
-        1 for info in constituents if info["status"] == "zero_weight"
-    )
+    missing_data = sum(1 for info in constituents if info["status"] == "no_data")
+    zero_weight = sum(1 for info in constituents if info["status"] == "zero_weight")
     weight_summary = {
         "mode": spec.weighting,
+        "rebalance": spec.rebalance,
+        "rebalance_label": REBALANCE_LABELS[spec.rebalance],
         "raw_total": _round(raw_total),
         "normalized_total": 1.0,
-        "included_count": len(effective_tickers),
+        "included_count": len(participant_tickers),
         "active_requested_count": len(active),
         "requested_count": len(requested),
         "excluded_by_user_count": excluded_by_user,
         "missing_data_count": missing_data,
         "zero_weight_count": zero_weight,
         "equal_weight_pct": (
-            _round(100.0 / len(effective_tickers), 4)
-            if spec.weighting == "equal"
+            _round(100.0 / len(active_at_end), 4)
+            if spec.weighting == "equal" and active_at_end
             else None
         ),
+        "initial_constituent_count": len(initial_tickers),
+        "added_constituent_count": len(additions),
+        "exited_constituent_count": len(participant_tickers) - len(active_at_end),
+        "active_at_end_count": len(active_at_end),
+        "rebalance_count": len(rebalance_dates),
     }
 
     return BasketResult(
@@ -463,6 +666,7 @@ def compute_basket(
         name=spec.name,
         color=spec.color,
         weighting=spec.weighting,
+        rebalance=spec.rebalance,
         dates=dates,
         index_values=index_values,
         display_values=_display_values(index_values, mode),
@@ -470,6 +674,8 @@ def compute_basket(
         warnings=_dedupe(warnings),
         constituents=constituents,
         weight_summary=weight_summary,
+        additions=additions,
+        exits=exits,
     )
 
 
@@ -556,11 +762,14 @@ def compare_baskets(
                 "name": result.name,
                 "color": result.color,
                 "weighting": result.weighting,
+                "rebalance": result.rebalance,
                 "values": aligned,
                 "metrics": result.metrics,
                 "warnings": result.warnings,
                 "constituents": result.constituents,
                 "weight_summary": result.weight_summary,
+                "additions": result.additions,
+                "exits": result.exits,
             }
         )
 

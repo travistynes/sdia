@@ -19,6 +19,11 @@ Basket Lab lets you:
 - Search/filter all dataset tickers by symbol, company, or GICS sector.
 - Create multiple named baskets with **equal** or **custom** weights (custom
   weights are normalized and displayed).
+- Build **evolving indexes**: a constituent that lists late enters the index
+  when its first price appears instead of shortening the whole history, and a
+  constituent whose data ends early is removed and its value reallocated.
+- Choose **no, monthly, quarterly, or annual** periodic rebalancing; constituent
+  additions always trigger a rebalance.
 - Exclude individual holdings with a toggle, or duplicate a basket to compare it
   with and without a name (the seeded "Mega-Cap Tech" / "Mega-Cap Tech ex-AAPL"
   pair is an example).
@@ -74,40 +79,61 @@ python -m pytest
 ```
 
 The suite covers return math, CAGR, max drawdown, weight normalization, date
-filtering/clamping, forward filling, late listings, missing tickers, empty and
-single-stock baskets, invalid ranges, basket persistence, the read-only DB
-connection, all API endpoints, and a smoke test against the real
-`stocks.sqlite`.
+filtering/clamping, forward filling, dynamic constituent entries and exits,
+addition/exit/rebalance continuity, cash-flat handling when all constituents
+leave, missing tickers, empty and single-stock baskets, invalid ranges, basket
+persistence, the read-only DB connection, all API endpoints, and a smoke test
+against the real `stocks.sqlite`.
 
 ### Return methodology
 
 - **Price series:** `daily_prices.adj_close` (split/dividend adjusted). Rows with
   null or non-positive adjusted closes are treated as missing. The UI labels all
   output as *dataset-derived basket returns, not official benchmark indices*.
-- **Basket construction:** buy-and-hold. Each usable constituent is normalized to
-  1.0 on the basket's effective start date, then weighted. Equal weight uses
-  `1 / usable_count`; custom weights are normalized so the usable weights sum to
-  1.0. Excluded or unusable tickers are removed before normalization, and the
-  UI shows the final normalized weight per holding.
-- **Effective start date:** the latest first-available price date among usable
-  constituents. Adding a recently listed stock (e.g. RDDT) therefore moves that
-  basket's window forward rather than using look-ahead information.
-- **Missing trading dates:** a constituent's last available price is carried
-  forward. Material internal gaps and stale trailing prices produce warnings.
+- **Basket construction:** an evolving portfolio, not an average of full-period
+  stock returns. The index starts on the first date in the requested window on
+  which at least one constituent has a valid price. Equal weight means equal
+  weight across the constituents currently active; custom weights are normalized
+  across the active constituents. Calculation notes report each late
+  constituent's entry date and entry weight.
+- **Constituent entries:** each ticker enters at its first valid `adj_close` in
+  the window. Before that date it has no weight (it is never treated as zero or
+  filled backwards). When one or more constituents enter, the portfolio is
+  rebalanced to target weights at that day's closing prices. The index level is
+  unchanged by the addition: existing holdings are reallocated, not restarted.
+  Example: MSFT + PLTR starts with MSFT at 100% in 2016 and rebalances to 50/50
+  when PLTR's first price appears in 2020.
+- **Constituent exits:** if a constituent's last valid price precedes the end of
+  the selected window, it leaves the index at that last close. Its value is
+  reallocated to the remaining active constituents at target weights, so the
+  index remains continuous. Exits always trigger a rebalance. If every
+  constituent has exited, the index is held flat as cash through the requested
+  end date.
+- **Periodic rebalancing:** additions and exits always trigger a rebalance.
+  Periodic rebalances reset active holdings to target weights on the first
+  trading day of each calendar month, quarter, or year, depending on the basket
+  setting (default: quarterly). Choose "No periodic rebalance" to let weights
+  drift between constituent changes. Rebalancing uses the current portfolio
+  value, so it creates no artificial gain or loss.
+- **Missing trading dates:** internal price gaps after entry are forward-filled.
+  Material gaps and one-observation constituents produce warnings.
 - **Metrics:** total return = end / start − 1; CAGR = (end / start)^(365.25 /
   calendar days) − 1 when the period is at least one calendar day; max drawdown
-  is the largest peak-to-trough decline of the basket index. Each basket reports
+  is the largest peak-to-trough decline of the evolving index. Each basket reports
   its own effective start/end and trading-day count.
 - **Alignment:** all active baskets are aligned to the union of trading dates in
-  the requested range for charting; a basket that starts later has `null` values
-  (gaps in the line) before its own start.
+  the requested range for charting. A late constituent does not move its basket's
+  start; a basket starts later only when none of its constituents have an earlier
+  price.
 
 ### Caveats
 
 - The database contains **currently listed** S&P 500 constituents with history
   back to 2016. Historical baskets therefore carry survivorship bias.
-- Returns exclude transaction costs, taxes, fees, and rebalancing. The custom
-  weights define a static buy-and-hold mix, not a periodically rebalanced index.
+- Rebalances are simulated at closing prices with no transaction costs, taxes,
+  slippage, or tracking error. Constituent weights drift between rebalance dates.
+- A departing constituent is assumed liquidated at its last available adjusted
+  close; any cash held when all constituents have exited earns no return.
 - This is a research/exploration tool, not investment advice and not an official
   index calculation.
 

@@ -23,10 +23,13 @@ def payload(
     tickers: list[dict],
     weighting: str = "equal",
     color: str | None = None,
+    rebalance: str | None = None,
 ) -> dict:
     body = {"name": name, "weighting": weighting, "tickers": tickers}
     if color:
         body["color"] = color
+    if rebalance:
+        body["rebalance"] = rebalance
     return body
 
 
@@ -80,8 +83,8 @@ def test_meta_endpoint(client):
     assert body["database"] == "stocks.sqlite"
     assert body["date_min"] == D0
     assert body["date_max"] == "2020-02-03"
-    assert body["ticker_count"] == 6
-    assert body["price_rows"] == 25
+    assert body["ticker_count"] == 7
+    assert body["price_rows"] == 29
     tickers = {row["ticker"]: row for row in body["tickers"]}
     assert tickers["AAA"]["name"] == "Alpha Corp"
     assert tickers["AAA"]["sector"] == "Information Technology"
@@ -95,8 +98,8 @@ def test_health_endpoint(client):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["ticker_count"] == 6
-    assert body["matrix_shape"][1] == 6
+    assert body["ticker_count"] == 7
+    assert body["matrix_shape"][1] == 7
 
 
 # ----------------------------------------------------------------------
@@ -114,6 +117,7 @@ def test_basket_crud_flow(client):
     assert basket["id"]
     assert basket["name"] == "Core"
     assert basket["weighting"] == "equal"
+    assert basket["rebalance"] == "quarterly"
     assert basket["color"].startswith("#")
 
     listed = client.get("/api/baskets").json()
@@ -126,16 +130,19 @@ def test_basket_crud_flow(client):
             "Core renamed",
             [ticker("AAA", 2.0), ticker("CCC", 1.0, excluded=True)],
             weighting="custom",
+            rebalance="monthly",
         ),
     )
     assert updated.status_code == 200
     assert updated.json()["name"] == "Core renamed"
     assert updated.json()["weighting"] == "custom"
+    assert updated.json()["rebalance"] == "monthly"
     assert updated.json()["tickers"][1]["excluded"] is True
 
     duplicated = client.post(f"/api/baskets/{basket['id']}/duplicate")
     assert duplicated.status_code == 201
     assert duplicated.json()["name"] == "Core renamed (copy)"
+    assert duplicated.json()["rebalance"] == "monthly"
     assert duplicated.json()["id"] != basket["id"]
 
     assert client.delete(f"/api/baskets/{basket['id']}").status_code == 204
@@ -164,6 +171,13 @@ def test_create_basket_rejects_negative_weight(client):
     )
     assert response.status_code == 422
     assert "negative" in response.json()["detail"].lower()
+
+
+def test_create_basket_rejects_invalid_rebalance(client):
+    body = payload("Bad rebalance", [ticker("AAA")], rebalance="weekly")
+    response = client.post("/api/baskets", json=body)
+    assert response.status_code == 422
+    assert "rebalance" in response.text.lower()
 
 
 def test_create_basket_requires_name(client):
@@ -254,7 +268,7 @@ def test_compare_custom_weights_are_applied_and_normalized(client):
     assert series["metrics"]["total_return_pct"] == pytest.approx(expected, abs=1e-5)
 
 
-def test_compare_late_lister_aligns_with_nulls(client):
+def test_compare_late_lister_enters_without_resetting_index(client):
     response = client.post(
         "/api/compare",
         json=compare_body(
@@ -268,10 +282,40 @@ def test_compare_late_lister_aligns_with_nulls(client):
     body = response.json()
 
     late = body["series"][1]
-    assert late["values"][:3] == [None, None, None]
-    assert late["values"][3] == pytest.approx(0.0)
-    assert late["metrics"]["start_date"] == D3
-    assert any("Effective start moved" in warning for warning in late["warnings"])
+    assert all(value is not None for value in late["values"])
+    assert late["values"][0] == pytest.approx(0.0)
+    assert late["values"][3] == pytest.approx(33.1)
+    assert late["metrics"]["start_date"] == D0
+    assert late["additions"] == [
+        {"ticker": "LATE", "date": D3, "weight_pct": 50.0}
+    ]
+    assert late["rebalance"] == "quarterly"
+    assert late["weight_summary"]["initial_constituent_count"] == 1
+    assert late["weight_summary"]["added_constituent_count"] == 1
+    assert any("added on 2020-01-07" in warning for warning in late["warnings"])
+
+
+def test_compare_constituent_exit_reallocates_to_remaining(client):
+    response = client.post(
+        "/api/compare",
+        json=compare_body([payload("Exiting", [ticker("AAA"), ticker("EXIT")])]),
+    )
+    assert response.status_code == 200
+    series = response.json()["series"][0]
+
+    assert series["exits"] == [
+        {"ticker": "EXIT", "date": D3, "weight_pct": 50.0}
+    ]
+    assert series["weight_summary"]["exited_constituent_count"] == 1
+    assert series["weight_summary"]["active_at_end_count"] == 1
+    exited = next(item for item in series["constituents"] if item["ticker"] == "EXIT")
+    assert exited["status"] == "exited"
+    assert exited["exit_date"] == D3
+    assert exited["active_at_end"] is False
+    assert exited["weight_pct"] == pytest.approx(0.0)
+    assert all(value is not None for value in series["values"])
+    assert series["metrics"]["end_date"] == D5
+    assert any("left after 2020-01-07" in warning for warning in series["warnings"])
 
 
 def test_compare_growth_mode(client):

@@ -30,6 +30,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 Weighting = Literal["equal", "custom"]
+Rebalance = Literal["none", "monthly", "quarterly", "annual"]
 DisplayMode = Literal["pct", "growth_10k", "base_100"]
 
 
@@ -45,6 +46,7 @@ class TickerInput(BaseModel):
 class BasketPayload(BaseModel):
     name: str = ""
     weighting: Weighting = "equal"
+    rebalance: Rebalance = "quarterly"
     color: str | None = None
     tickers: list[TickerInput] = Field(default_factory=list)
 
@@ -133,6 +135,7 @@ def _spec_from_payload(
         name=name[:80],
         color=_safe_color(payload.color, fallback_color),
         weighting=payload.weighting,
+        rebalance=payload.rebalance,
         tickers=tuple(
             TickerSpec(
                 ticker=item["ticker"],
@@ -242,6 +245,7 @@ def create_app(
             weighting=payload.weighting,
             tickers=tickers,
             color=color or None,
+            rebalance=payload.rebalance,
         )
 
     @app.put("/api/baskets/{basket_id}")
@@ -258,6 +262,7 @@ def create_app(
             weighting=payload.weighting,
             tickers=tickers,
             color=color or None,
+            rebalance=payload.rebalance,
         )
 
     @app.delete("/api/baskets/{basket_id}", status_code=204)
