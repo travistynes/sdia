@@ -9,3 +9,5 @@ stocks.sqlite
 ingestion/*.sqlite
 .pytest_cache/
 app/data/
+.*.ingesting.sqlite*
+stocks.sqlite.*

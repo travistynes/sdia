@@ -37,7 +37,18 @@ const dom = {
   end: $("#end-date"),
   mode: $("#mode-select"),
   rangeNote: $("#range-note"),
-  apply: $("#apply-btn"),
+  dbAction: $("#db-action-btn"),
+  workspace: $("#workspace"),
+  databaseEmpty: $("#database-empty"),
+  databaseEmptyDetail: $("#database-empty-detail"),
+  databaseEmptyError: $("#database-empty-error"),
+  ingestCard: $("#ingest-card"),
+  ingestTitle: $("#ingest-title"),
+  ingestMessage: $("#ingest-message"),
+  ingestPercent: $("#ingest-percent"),
+  ingestProgress: $("#ingest-progress"),
+  ingestBar: $("#ingest-bar"),
+  ingestFoot: $("#ingest-foot"),
   newBasket: $("#new-basket-btn"),
   basketList: $("#basket-list"),
   globalAlert: $("#global-alert"),
@@ -96,6 +107,12 @@ const state = {
   hoverIndex: null,
   refreshTimer: null,
   toastTimer: null,
+  dbAvailable: false,
+  dbStatus: null,
+  ingest: null,
+  ingestPoll: null,
+  ingestHandled: false,
+  buildInProgress: false,
 };
 
 /* ------------------------------------------------------------------ */
@@ -287,52 +304,350 @@ function presetRange(preset) {
   bindEvents();
   renderBasketList();
   renderAll();
+  await initialiseDatabase();
+})();
 
+async function initialiseDatabase() {
   try {
-    const [meta, basketData] = await Promise.all([
-      api("/api/meta"),
-      api("/api/baskets"),
-    ]);
-    state.meta = meta;
-    state.tickers = meta.tickers || [];
-    state.sectors = [...new Set(state.tickers.map((ticker) => ticker.sector))]
-      .filter(Boolean)
-      .sort((a, b) => a.localeCompare(b));
-    state.baskets = basketData.baskets || [];
+    const status = await api("/api/db/status");
+    state.dbStatus = status;
+    applyDatabaseStatus(status);
 
-    dom.datasetBadge.textContent = `${meta.database} · ${meta.ticker_count} tickers · ${formatDate(
-      meta.date_min
-    )} – ${formatDate(meta.date_max)}`;
-    dom.datasetBadge.title = `${nf.format(meta.price_rows)} adjusted-close rows. Coverage: ${meta.date_min} to ${meta.date_max}.`;
-
-    dom.start.min = meta.date_min;
-    dom.start.max = meta.date_max;
-    dom.end.min = meta.date_min;
-    dom.end.max = meta.date_max;
-
-    const defaultEnd = meta.date_max;
-    const defaultStart = clampIso(shiftYears(defaultEnd, 5), meta.date_min, meta.date_max);
-    state.range = { start: defaultStart, end: defaultEnd };
-    dom.start.value = defaultStart;
-    dom.end.value = defaultEnd;
-
-    renderSectorOptions();
-    state.activeIds = new Set(state.baskets.slice(0, 3).map((basket) => basket.id));
-    renderBasketList();
-    updatePresetState();
-    updateRangeNote();
-
-    if (state.activeIds.size > 0) {
-      await refresh();
+    if (status.available) {
+      await loadMarketData({ preserve: false });
     } else {
-      renderAll();
+      showDatabaseUnavailable(status);
+    }
+
+    const job = status.ingest;
+    if (job && job.state === "running") {
+      state.buildInProgress = true;
+      showIngest(job);
+      startIngestPolling();
+    } else if (job && job.state === "error") {
+      showIngest(job);
     }
   } catch (error) {
-    dom.datasetBadge.textContent = "Dataset unavailable";
+    dom.datasetBadge.textContent = "Database status unavailable";
     state.uiError = error.message;
     renderAll();
+    showDatabaseUnavailable({ error: error.message, database: "stocks.sqlite" });
   }
-})();
+}
+
+function setControlsEnabled(enabled) {
+  dom.start.disabled = !enabled;
+  dom.end.disabled = !enabled;
+  dom.mode.disabled = !enabled;
+  dom.newBasket.disabled = !enabled;
+  $$("button[data-preset]", dom.presets).forEach((button) => {
+    button.disabled = !enabled;
+  });
+}
+
+function applyDatabaseStatus(status) {
+  state.dbStatus = status;
+  state.dbAvailable = Boolean(status.available);
+  dom.workspace.hidden = !state.dbAvailable;
+  dom.databaseEmpty.hidden = state.dbAvailable;
+  setControlsEnabled(state.dbAvailable);
+  if (state.dbAvailable) {
+    dom.datasetBadge.textContent = `${status.database} · ${nf.format(
+      status.ticker_count
+    )} tickers · ${formatDate(status.date_min)} – ${formatDate(status.date_max)}`;
+    dom.datasetBadge.title = `${nf.format(
+      status.price_rows
+    )} adjusted-close rows. Coverage: ${status.date_min} to ${status.date_max}.`;
+    dom.databaseEmptyError.hidden = true;
+  } else {
+    dom.datasetBadge.textContent = `${status.database || "stocks.sqlite"} · not built`;
+    dom.datasetBadge.title =
+      status.error || "Build stocks.sqlite to use Basket Lab.";
+    dom.rangeNote.textContent = "No database yet";
+  }
+  updateDbActionButton();
+}
+
+function updateDbActionButton() {
+  if (state.buildInProgress) {
+    dom.dbAction.disabled = true;
+    dom.dbAction.textContent =
+      state.ingest?.mode === "incremental" ? "Updating…" : "Building…";
+    return;
+  }
+  dom.dbAction.disabled = false;
+  dom.dbAction.textContent = state.dbAvailable
+    ? "Update database"
+    : "Build database";
+}
+
+function showDatabaseUnavailable(status) {
+  state.meta = null;
+  state.tickers = [];
+  state.sectors = [];
+  state.baskets = [];
+  state.activeIds.clear();
+  state.result = null;
+  state.dbAvailable = false;
+  dom.workspace.hidden = true;
+  dom.databaseEmpty.hidden = false;
+  dom.databaseEmptyDetail.textContent = status.available === false && status.error
+    ? "The existing database could not be read. A full build will replace it."
+    : "Progress appears above; detailed logs print in the terminal. No current-day partial prices are imported.";
+  if (status.error) {
+    dom.databaseEmptyError.textContent = status.error;
+    dom.databaseEmptyError.hidden = false;
+  } else {
+    dom.databaseEmptyError.hidden = true;
+  }
+  dom.datasetBadge.textContent = `${status.database || "stocks.sqlite"} · not built`;
+  dom.datasetBadge.title = status.error || "Build stocks.sqlite to use Basket Lab.";
+  dom.rangeNote.textContent = "No database yet";
+  setControlsEnabled(false);
+  updateDbActionButton();
+}
+
+async function loadMarketData({ preserve = false } = {}) {
+  const previous =
+    preserve && state.meta
+      ? {
+          range: { ...state.range },
+          activeIds: new Set(state.activeIds),
+          hiddenIds: new Set(state.hiddenIds),
+          mode: state.mode,
+          oldDateMax: state.meta.date_max,
+          activePreset:
+            dom.presets.querySelector("button.is-active")?.dataset.preset || null,
+        }
+      : null;
+
+  const [meta, basketData] = await Promise.all([
+    api("/api/meta"),
+    api("/api/baskets"),
+  ]);
+  state.meta = meta;
+  state.tickers = meta.tickers || [];
+  state.sectors = [...new Set(state.tickers.map((ticker) => ticker.sector))]
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
+  state.baskets = basketData.baskets || [];
+
+  if (previous) {
+    state.mode = previous.mode;
+    state.hiddenIds = previous.hiddenIds;
+  } else {
+    state.hiddenIds = new Set();
+  }
+  dom.mode.value = state.mode;
+
+  const min = meta.date_min;
+  const max = meta.date_max;
+  dom.start.min = min;
+  dom.start.max = max;
+  dom.end.min = min;
+  dom.end.max = max;
+
+  let start = clampIso(shiftYears(max, 5), min, max);
+  let end = max;
+  if (previous) {
+    end = clampIso(previous.range.end, min, max);
+    const wasAtOldMax = previous.range.end >= previous.oldDateMax;
+    const years = { "1y": 1, "3y": 3, "5y": 5, "10y": 10 }[
+      previous.activePreset
+    ];
+    if (previous.activePreset === "max") {
+      start = min;
+      end = max;
+    } else if (years) {
+      if (wasAtOldMax) end = max;
+      start = clampIso(shiftYears(end, years), min, max);
+    } else {
+      start = clampIso(previous.range.start, min, max);
+    }
+    if (!start || !end || start >= end) {
+      start = clampIso(shiftYears(max, 5), min, max);
+      end = max;
+    }
+  }
+  state.range = { start, end };
+  dom.start.value = start;
+  dom.end.value = end;
+
+  renderSectorOptions();
+  const preservedActive = previous
+    ? state.baskets
+        .filter((basket) => previous.activeIds.has(basket.id))
+        .map((basket) => basket.id)
+        .slice(0, MAX_COMPARE)
+    : [];
+  state.activeIds = new Set(
+    preservedActive.length
+      ? preservedActive
+      : state.baskets.slice(0, 3).map((basket) => basket.id)
+  );
+  state.result = null;
+
+  dom.datasetBadge.textContent = `${meta.database} · ${nf.format(
+    meta.ticker_count
+  )} tickers · ${formatDate(meta.date_min)} – ${formatDate(meta.date_max)}`;
+  dom.datasetBadge.title = `${nf.format(
+    meta.price_rows
+  )} adjusted-close rows. Coverage: ${meta.date_min} to ${meta.date_max}.`;
+  dom.workspace.hidden = false;
+  dom.databaseEmpty.hidden = true;
+  dom.databaseEmptyError.hidden = true;
+  setControlsEnabled(true);
+  renderBasketList();
+  updatePresetState();
+  updateRangeNote();
+  updateDbActionButton();
+
+  if (state.activeIds.size > 0) {
+    await refresh();
+  } else {
+    renderAll();
+  }
+}
+
+async function startIngestion() {
+  if (state.buildInProgress) return;
+  state.buildInProgress = true;
+  updateDbActionButton();
+  try {
+    const job = await api("/api/ingest", { method: "POST" });
+    state.ingest = job;
+    showIngest(job);
+    startIngestPolling();
+  } catch (error) {
+    try {
+      const job = await api("/api/ingest/status");
+      if (job.state === "running") {
+        state.ingest = job;
+        showIngest(job);
+        startIngestPolling();
+        return;
+      }
+    } catch {
+      /* ignore secondary status failure */
+    }
+    state.buildInProgress = false;
+    updateDbActionButton();
+    toast(error.message, true);
+  }
+}
+
+function showIngest(job) {
+  state.ingest = job;
+  const running = job.state === "running";
+  state.buildInProgress = running;
+  dom.ingestCard.hidden = false;
+  dom.ingestCard.classList.toggle("is-error", job.state === "error");
+  dom.ingestCard.classList.toggle("is-success", job.state === "success");
+  if (!state.dbAvailable) {
+    if (running) dom.databaseEmpty.hidden = true;
+    else if (job.state === "error") dom.databaseEmpty.hidden = false;
+  }
+  dom.ingestTitle.textContent =
+    job.state === "success"
+      ? "Database ready"
+      : job.state === "error"
+        ? "Database build failed"
+        : job.mode === "incremental"
+          ? "Updating market database…"
+          : "Building market database…";
+  dom.ingestMessage.textContent = job.message || "Working…";
+  const percent = job.state === "success" ? 100 : Number(job.percent || 0);
+  dom.ingestPercent.textContent = `${Math.round(percent)}%`;
+  dom.ingestBar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  dom.ingestProgress.setAttribute(
+    "aria-valuenow",
+    String(Math.round(Math.max(0, Math.min(100, percent))))
+  );
+  if (running) {
+    dom.ingestFoot.textContent =
+      job.total > 0
+        ? `Detailed download logs print in the terminal · ${nf.format(
+            job.current
+          )} / ${nf.format(job.total)} tickers processed.`
+        : "Detailed download logs print in the terminal.";
+  } else if (job.state === "success") {
+    const summary = job.summary || {};
+    const failed = (summary.tickers_failed || []).length;
+    const netNew = Number(summary.net_new_rows);
+    const netLabel =
+      job.mode === "incremental" && Number.isFinite(netNew)
+        ? netNew > 0
+          ? ` · ${nf.format(netNew)} new rows`
+          : " · no new completed rows"
+        : "";
+    dom.ingestFoot.textContent = summary.date_max
+      ? `${nf.format(summary.ticker_count || 0)} tickers · latest ${formatDate(
+          summary.date_max
+        )} · ${nf.format(summary.price_rows || 0)} adjusted-close rows${netLabel}${
+          failed ? ` · ${failed} ticker(s) failed — see terminal` : ""
+        }.`
+      : "The market database is ready.";
+  } else {
+    dom.ingestFoot.textContent = job.error || "Review the terminal log and retry.";
+  }
+  updateDbActionButton();
+}
+
+function stopIngestPolling() {
+  if (state.ingestPoll) {
+    clearInterval(state.ingestPoll);
+    state.ingestPoll = null;
+  }
+}
+
+function startIngestPolling() {
+  stopIngestPolling();
+  state.ingestHandled = false;
+  state.ingestPoll = setInterval(pollIngest, 1000);
+  pollIngest();
+}
+
+async function pollIngest() {
+  try {
+    const job = await api("/api/ingest/status");
+    if (job.state === "idle") {
+      stopIngestPolling();
+      return;
+    }
+    showIngest(job);
+    if (job.state === "success") {
+      stopIngestPolling();
+      await handleIngestSuccess(job);
+    } else if (job.state === "error") {
+      stopIngestPolling();
+      toast(job.error || "Database build failed.", true);
+    }
+  } catch (error) {
+    stopIngestPolling();
+    state.buildInProgress = false;
+    updateDbActionButton();
+    toast(error.message, true);
+  }
+}
+
+async function handleIngestSuccess(job) {
+  if (state.ingestHandled) return;
+  state.ingestHandled = true;
+  try {
+    const status = await api("/api/db/status");
+    state.dbStatus = status;
+    applyDatabaseStatus(status);
+    await loadMarketData({ preserve: Boolean(state.meta) });
+    const summary = job.summary || {};
+    toast(
+      summary.date_max
+        ? `Database ready through ${formatDate(summary.date_max)}.`
+        : "Market database ready."
+    );
+  } catch (error) {
+    toast(`Database built but reload failed: ${error.message}`, true);
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Events                                                              */
@@ -350,15 +665,7 @@ function bindEvents() {
     state.mode = dom.mode.value;
     scheduleRefresh(0);
   });
-  dom.apply.addEventListener("click", () => {
-    onDateInput();
-    if (state.uiError) {
-      renderAll();
-      return;
-    }
-    cancelScheduledRefresh();
-    refresh();
-  });
+  dom.dbAction.addEventListener("click", startIngestion);
 
   dom.newBasket.addEventListener("click", () => openEditor(null));
   dom.basketList.addEventListener("change", onBasketListChange);
@@ -512,8 +819,6 @@ function scheduleRefresh(delay = 220) {
 
 function setLoading(loading) {
   state.loading = loading;
-  dom.apply.disabled = loading;
-  dom.apply.textContent = loading ? "Updating…" : "Update comparison";
   dom.chartPanel.classList.toggle("is-loading", loading);
   dom.chartWrap.setAttribute("aria-busy", String(loading));
 }
@@ -636,7 +941,7 @@ function updatePresetState() {
 
 function updateRangeNote(result = state.result) {
   if (!state.meta) {
-    dom.rangeNote.textContent = "—";
+    dom.rangeNote.textContent = "No database yet";
     return;
   }
   if (state.range.start >= state.range.end) {

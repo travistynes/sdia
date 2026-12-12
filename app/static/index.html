@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261211c" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261212e" />
   </head>
   <body>
     <header class="app-header">
@@ -66,10 +66,61 @@
           <span class="range-note" id="range-note">—</span>
         </div>
 
-        <button type="button" class="primary" id="apply-btn">Update comparison</button>
+        <button
+          type="button"
+          class="primary"
+          id="db-action-btn"
+          disabled
+          title="Build stocks.sqlite or update it with completed daily closes"
+        >
+          Checking database…
+        </button>
       </section>
 
-      <div class="workspace">
+      <section
+        class="card ingest-card"
+        id="ingest-card"
+        aria-live="polite"
+        hidden
+      >
+        <div class="ingest-heading">
+          <div>
+            <h2 id="ingest-title">Building market database…</h2>
+            <p class="subtle" id="ingest-message">Preparing…</p>
+          </div>
+          <span class="pill" id="ingest-percent">0%</span>
+        </div>
+        <div
+          class="progress-track"
+          id="ingest-progress"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <div class="progress-bar" id="ingest-bar"></div>
+        </div>
+        <p class="ingest-foot" id="ingest-foot">
+          Detailed download logs are printed in the terminal. You can leave this tab open.
+        </p>
+      </section>
+
+      <section class="card database-empty" id="database-empty" hidden>
+        <div class="database-empty-mark" aria-hidden="true">DB</div>
+        <h2>Build the market database</h2>
+        <p>
+          Basket Lab needs <code>stocks.sqlite</code> to compare baskets. Use the
+          <strong>Build database</strong> button above to download 10 years of
+          completed daily closes for the current S&amp;P 500 constituents.
+        </p>
+        <p class="subtle" id="database-empty-detail">
+          Progress appears above; detailed logs print in the terminal. No current-day
+          partial prices are imported.
+        </p>
+        <p class="database-empty-error" id="database-empty-error" hidden></p>
+      </section>
+
+      <div class="workspace" id="workspace" hidden>
         <aside class="card panel baskets-panel" aria-labelledby="baskets-heading">
           <div class="panel-heading">
             <div>
@@ -285,6 +336,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261211c"></script>
+    <script src="/static/app.js?v=20261212e"></script>
   </body>
 </html>

@@ -8,7 +8,9 @@ This repository has two parts:
   baskets ("indexes") and comparing their adjusted-close cumulative returns
   over a chosen date range.
 
-The ingestion scripts are unchanged; the dashboard only reads `stocks.sqlite`.
+The dashboard can build or update `stocks.sqlite` itself, and otherwise reads it
+read-only. The command-line ingestion workflow is still available for unattended
+rebuilds.
 
 ## Basket Lab dashboard
 
@@ -38,6 +40,10 @@ Basket Lab lets you:
   basket.
 - Save baskets between sessions in `app/data/baskets.json` (created on first run
   with three sample baskets).
+- Work on a fresh checkout with no database: the UI explains what is needed and
+  provides a **Build database** action with progress. Once the database exists,
+  the same button becomes **Update database** and appends completed daily closes
+  from the last stored date.
 
 ### Run it
 
@@ -49,7 +55,14 @@ python -m pip install -r app/requirements.txt
 python -m app
 ```
 
-Open <http://127.0.0.1:8000>.
+Open <http://127.0.0.1:8000>. On a fresh checkout, click **Build database** in
+the toolbar; the app downloads 10 years of completed daily closes and then loads
+the dashboard. No manual file move is required — the dashboard builds into a
+hidden temporary file and atomically promotes it to `stocks.sqlite`.
+
+On a fresh checkout the dashboard shows:
+
+![First-run database build](docs/first-run.png)
 
 Equivalent with uvicorn directly, including auto-reload during development:
 
@@ -67,8 +80,16 @@ Optional environment variables:
 | `HOST` | `127.0.0.1` | Bind address for `python -m app` |
 | `PORT` | `8000` | Port for `python -m app` |
 
-The price database is opened with SQLite `mode=ro` + `PRAGMA query_only`; price
-data is never written by the app.
+Query connections open the price database with SQLite `mode=ro` +
+`PRAGMA query_only`. Ingestion writes a temporary database and atomically swaps
+it into place only after validation, so the dashboard is never pointed at a
+half-written file.
+
+The **Update database** action fetches existing constituents from the latest
+stored trade date and backfills full history for newly added constituents.
+`--end` is exclusive and defaults to today, so current-day/in-progress bars are
+never imported. Downloads happen in a background thread; progress appears in the
+UI and detailed logs print in the terminal.
 
 ### Tests
 
@@ -82,8 +103,10 @@ The suite covers return math, CAGR, max drawdown, weight normalization, date
 filtering/clamping, forward filling, dynamic constituent entries and exits,
 addition/exit/rebalance continuity, cash-flat handling when all constituents
 leave, missing tickers, empty and single-stock baskets, invalid ranges, basket
-persistence, the read-only DB connection, all API endpoints, and a smoke test
-against the real `stocks.sqlite`.
+persistence, the read-only DB connection, all API endpoints, first-run DB
+creation, incremental updates, ingestion failure/busy handling, and a smoke test
+against the real `stocks.sqlite`. Ingestion tests inject fake market data and
+never call Yahoo Finance.
 
 ### Return methodology
 
@@ -148,6 +171,9 @@ against the real `stocks.sqlite`.
 | `DELETE` | `/api/baskets/{id}` | Delete a basket |
 | `POST` | `/api/baskets/{id}/duplicate` | Duplicate a basket |
 | `POST` | `/api/compare` | Compute aligned basket series and metrics |
+| `GET` | `/api/db/status` | Database availability, coverage, and ingestion state |
+| `POST` | `/api/ingest` | Start a full build or incremental update |
+| `GET` | `/api/ingest/status` | Poll ingestion progress |
 | `GET` | `/api/health` | Dataset health check |
 
 Interactive OpenAPI docs are available at <http://127.0.0.1:8000/docs>.
@@ -155,11 +181,16 @@ Interactive OpenAPI docs are available at <http://127.0.0.1:8000/docs>.
 ### Project layout
 
 ```text
+ingestion/
+  __init__.py
+  build_db.py          # CLI/full + incremental ingestion engine
+  validate_db.py
 app/
   __init__.py
   __main__.py          # python -m app
   main.py              # FastAPI routes, validation, static serving
   db.py                # read-only, cached stocks.sqlite access
+  ingest.py            # background build/update job, atomic promotion
   returns.py           # basket return/metrics engine (pure functions)
   baskets.py           # JSON basket persistence + sample seeds
   requirements.txt
@@ -171,16 +202,20 @@ app/
     favicon.svg
 tests/
   conftest.py          # controlled fixture market DB + app/client fixtures
+  helpers.py           # network-free fake ingestion builder
   test_returns.py
   test_baskets.py
   test_api.py
   test_db.py
+  test_ingest.py
 pytest.ini
 ```
 
-## Data ingestion (existing workflow)
+## Command-line ingestion
 
-Run these commands from the project root (`sdia/`):
+The UI is the normal way to build/update the database. The same ingestion engine
+is available from the command line for unattended jobs. Run these commands from
+the project root (`sdia/`):
 
 ### 1. Create and activate the virtual environment
 
@@ -189,18 +224,48 @@ python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### 2. Install ingestion dependencies
+### 2. Install dependencies
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install -r ingestion/requirements.txt
+python -m pip install -r app/requirements.txt
 ```
 
-### 3. Build the database
+### 3. Build or update the database
+
+Full 10-year rebuild (writes `ingestion/stocks.sqlite` by default):
 
 ```bash
-python ingestion/build_db.py
+python ingestion/build_db.py --mode full
 ```
+
+Incremental update from the latest stored trade date:
+
+```bash
+python ingestion/build_db.py --mode incremental
+```
+
+Explicit start/end and a custom output path:
+
+```bash
+python ingestion/build_db.py --mode incremental \
+  --start 2024-01-02 --end 2024-12-31 --db-path stocks.sqlite
+```
+
+`--start` is inclusive; `--end` is exclusive and defaults to today, so the
+current day is never imported. Incremental mode deliberately starts at the
+latest stored trade date (not the day after) so adjusted-close revisions for
+that date are refreshed. Writes use `INSERT OR REPLACE` on the
+`(ticker, trade_date)` primary key, so re-fetching an existing row is idempotent
+and never creates duplicates. Logs distinguish fetched/upserted rows from net-new
+rows, so a no-op update reports `net new rows: 0` even though the latest row was
+refreshed. For incremental mode, constituents with no stored
+history are backfilled for the `--years` window (default 10); existing
+constituents fetch from the latest stored date. Use `--help` for all options.
+
+The dashboard builds the root `stocks.sqlite` by default. The CLI keeps the
+existing `ingestion/stocks.sqlite` default so unattended validation/promote
+workflows are unchanged.
 
 ### 4. Validate the database
 
@@ -211,12 +276,13 @@ duplicates, and date gaps:
 python ingestion/validate_db.py
 ```
 
-### 5. Promote `stocks.sqlite` to the project root (optional)
+### 5. Point the dashboard at the CLI-built database (optional)
+
+The UI builds/updates `<project>/stocks.sqlite` automatically. If you prefer to
+keep using a CLI-built `ingestion/stocks.sqlite`, either copy it to the project
+root or set `SDIA_DB_PATH`:
 
 ```bash
-# Optional: back up the current root database first
-cp stocks.sqlite stocks.sqlite.bak
-
-# Move the validated database to the project root
-mv ingestion/stocks.sqlite stocks.sqlite
+cp ingestion/stocks.sqlite stocks.sqlite
+# or: SDIA_DB_PATH=ingestion/stocks.sqlite python -m app
 ```

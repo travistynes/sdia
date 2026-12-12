@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from tests.helpers import make_fake_builder, wait_for_ingest
 
 D0, D1, D2, D3, D4, D5 = (
     "2020-01-02",
@@ -407,3 +414,148 @@ def test_compare_handles_ticker_with_gap(client):
     series = response.json()["series"][0]
     assert all(value is not None for value in series["values"])
     assert series["metrics"]["total_return_pct"] is not None
+
+
+# ----------------------------------------------------------------------
+# First-run database building / ingestion jobs
+# ----------------------------------------------------------------------
+def test_first_run_without_database_serves_ui_and_status(tmp_path, fixture_db):
+    app = create_app(
+        db_path=tmp_path / "stocks.sqlite",
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=False,
+        ingestion_builder=make_fake_builder(fixture_db),
+    )
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        status = client.get("/api/db/status").json()
+        assert status["available"] is False
+        assert status["error"] is None
+        assert status["ingest"]["state"] == "idle"
+
+        assert client.get("/api/meta").status_code == 503
+        health = client.get("/api/health").json()
+        assert health["status"] == "unavailable"
+        assert client.get("/api/baskets").json()["count"] == 0
+        assert (
+            client.post(
+                "/api/baskets",
+                json={"name": "No db", "tickers": [{"ticker": "AAA"}]},
+            ).status_code
+            == 503
+        )
+
+
+def test_full_build_job_creates_database_and_reloads_app(tmp_path, fixture_db):
+    db_path = tmp_path / "stocks.sqlite"
+    app = create_app(
+        db_path=db_path,
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=False,
+        ingestion_builder=make_fake_builder(fixture_db),
+    )
+    with TestClient(app) as client:
+        started = client.post("/api/ingest")
+        assert started.status_code == 202
+        first = started.json()
+        assert first["state"] == "running"
+        assert first["mode"] == "full"
+
+        final = wait_for_ingest(client)
+        assert final["state"] == "success"
+        assert final["mode"] == "full"
+        assert final["percent"] == 100.0
+        assert final["summary"]["ticker_count"] == 7
+        assert db_path.is_file()
+
+        status = client.get("/api/db/status").json()
+        assert status["available"] is True
+        assert status["date_max"] == "2020-02-03"
+        assert status["ticker_count"] == 7
+        assert status["ingest"]["state"] == "success"
+
+        meta = client.get("/api/meta").json()
+        assert meta["ticker_count"] == 7
+        compare = client.post(
+            "/api/compare",
+            json=compare_body([payload("Tech", [ticker("AAA"), ticker("BBB")])]),
+        )
+        assert compare.status_code == 200
+        assert len(compare.json()["series"]) == 1
+
+
+def test_existing_database_uses_incremental_mode(tmp_path, fixture_db):
+    db_path = tmp_path / "stocks.sqlite"
+    db_path.write_bytes(fixture_db.read_bytes())
+    modes: list[str] = []
+    app = create_app(
+        db_path=db_path,
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=False,
+        ingestion_builder=make_fake_builder(fixture_db, modes=modes),
+    )
+    with TestClient(app) as client:
+        assert client.get("/api/db/status").json()["available"] is True
+        assert client.post("/api/ingest").status_code == 202
+        final = wait_for_ingest(client)
+        assert final["state"] == "success"
+        assert final["mode"] == "incremental"
+        assert modes == ["incremental"]
+        assert client.get("/api/db/status").json()["available"] is True
+
+
+def test_second_ingest_request_is_rejected_while_running(tmp_path, fixture_db):
+    release = threading.Event()
+    app = create_app(
+        db_path=tmp_path / "stocks.sqlite",
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=False,
+        ingestion_builder=make_fake_builder(fixture_db, wait_event=release),
+    )
+    with TestClient(app) as client:
+        assert client.post("/api/ingest").status_code == 202
+        time.sleep(0.05)
+        second = client.post("/api/ingest")
+        assert second.status_code == 409
+        assert "already running" in second.json()["detail"].lower()
+        release.set()
+        final = wait_for_ingest(client)
+        assert final["state"] == "success"
+
+
+def test_failed_build_reports_error_and_keeps_app_unavailable(tmp_path, fixture_db):
+    app = create_app(
+        db_path=tmp_path / "stocks.sqlite",
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=False,
+        ingestion_builder=make_fake_builder(fixture_db, fail=True),
+    )
+    with TestClient(app) as client:
+        assert client.post("/api/ingest").status_code == 202
+        final = wait_for_ingest(client)
+        assert final["state"] == "error"
+        assert "fake ingestion failure" in final["error"]
+        assert not (tmp_path / "stocks.sqlite").exists()
+        assert client.get("/api/db/status").json()["available"] is False
+        # A retry is allowed after a failure.
+        assert client.get("/api/meta").status_code == 503
+
+
+def test_corrupt_database_is_reported_and_can_be_rebuilt(tmp_path, fixture_db):
+    db_path = tmp_path / "stocks.sqlite"
+    db_path.write_bytes(b"not a sqlite database")
+    app = create_app(
+        db_path=db_path,
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=False,
+        ingestion_builder=make_fake_builder(fixture_db),
+    )
+    with TestClient(app) as client:
+        status = client.get("/api/db/status").json()
+        assert status["available"] is False
+        assert status["error"]
+        assert client.post("/api/ingest").status_code == 202
+        final = wait_for_ingest(client)
+        assert final["state"] == "success"
+        assert final["mode"] == "full"
+        assert client.get("/api/db/status").json()["available"] is True

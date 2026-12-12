@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.baskets import PALETTE, BasketStore, BasketStoreError
 from app.db import DatabaseError, StockDatabase
+from app.ingest import IngestionManager, IngestBusy
 from app.returns import (
     DISCLAIMER,
     MODE_LABELS,
@@ -154,18 +155,29 @@ def create_app(
     db_path: str | Path | None = None,
     baskets_path: str | Path | None = None,
     seed_samples: bool = True,
+    ingestion_builder=None,
 ) -> FastAPI:
     resolved_db = Path(
         db_path or os.environ.get("SDIA_DB_PATH") or (PROJECT_ROOT / "stocks.sqlite")
-    )
+    ).expanduser()
     resolved_baskets = Path(
         baskets_path
         or os.environ.get("SDIA_BASKETS_PATH")
         or (PROJECT_ROOT / "app" / "data" / "baskets.json")
     )
-
-    db = StockDatabase(resolved_db)
     store = BasketStore(resolved_baskets, seed_samples=seed_samples)
+
+    def load_database() -> tuple[StockDatabase | None, str | None]:
+        if not resolved_db.is_file():
+            return None, None
+        try:
+            candidate = StockDatabase(resolved_db)
+            candidate.meta()
+            return candidate, None
+        except Exception as exc:  # missing schema, unreadable file, ...
+            return None, str(exc)
+
+    initial_db, initial_db_error = load_database()
 
     app = FastAPI(
         title="Basket Lab",
@@ -175,8 +187,38 @@ def create_app(
             "cumulative return comparisons."
         ),
     )
-    app.state.db = db
+    app.state.db = initial_db
+    app.state.db_error = initial_db_error
     app.state.store = store
+
+    def reload_database() -> StockDatabase:
+        database, error = load_database()
+        if database is None:
+            raise DatabaseError(
+                error or "The database was built but could not be loaded."
+            )
+        app.state.db = database
+        app.state.db_error = None
+        return database
+
+    manager = IngestionManager(
+        resolved_db,
+        builder=ingestion_builder,
+        reload_callback=reload_database,
+    )
+    app.state.ingestion = manager
+
+    def get_db() -> StockDatabase:
+        database = app.state.db
+        if database is None:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "stocks.sqlite is not available. Use the Build database "
+                    "button to create it."
+                ),
+            )
+        return database
 
     @app.middleware("http")
     async def _disable_frontend_caching(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -213,18 +255,71 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return db.health()
+        database = app.state.db
+        if database is None:
+            return {
+                "status": "unavailable",
+                "database": resolved_db.name,
+                "error": app.state.db_error,
+            }
+        return database.health()
+
+    @app.get("/api/db/status")
+    def db_status() -> dict[str, Any]:
+        database = app.state.db
+        payload: dict[str, Any] = {
+            "available": database is not None,
+            "database": resolved_db.name,
+            "path": str(resolved_db),
+            "error": app.state.db_error,
+            "ingest": manager.status(),
+        }
+        if database is not None:
+            try:
+                meta = database.meta()
+                payload.update(
+                    {
+                        "date_min": meta["date_min"],
+                        "date_max": meta["date_max"],
+                        "ticker_count": meta["ticker_count"],
+                        "price_rows": meta["price_rows"],
+                    }
+                )
+            except DatabaseError as exc:
+                payload["available"] = False
+                payload["error"] = str(exc)
+        if resolved_db.is_file():
+            payload["file_updated_at"] = datetime.fromtimestamp(
+                resolved_db.stat().st_mtime, tz=timezone.utc
+            ).isoformat(timespec="seconds")
+        return payload
 
     @app.get("/api/meta")
     def meta() -> dict[str, Any]:
-        payload = db.meta()
+        database = get_db()
+        payload = database.meta()
         return {
             **payload,
-            "database": db.path.name,
+            "database": database.path.name,
             "modes": [{"id": key, "label": label} for key, label in MODE_LABELS.items()],
             "weighting_modes": ["equal", "custom"],
             "disclaimer": DISCLAIMER,
         }
+
+    # ------------------------------------------------------------------
+    # Database ingestion
+    # ------------------------------------------------------------------
+    @app.post("/api/ingest", status_code=202)
+    def start_ingest() -> dict[str, Any]:
+        mode = "incremental" if app.state.db is not None else "full"
+        try:
+            return manager.start(mode)
+        except IngestBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/ingest/status")
+    def ingest_status() -> dict[str, Any]:
+        return manager.status()
 
     # ------------------------------------------------------------------
     # Baskets
@@ -236,8 +331,9 @@ def create_app(
 
     @app.post("/api/baskets", status_code=201)
     def create_basket(payload: BasketPayload) -> dict[str, Any]:
+        database = get_db()
         name = _validated_name(payload.name)
-        known = set(db.ticker_lookup())
+        known = set(database.ticker_lookup())
         tickers = _normalized_tickers(payload, known_tickers=known)
         color = _safe_color(payload.color, "") if payload.color else None
         return store.create(
@@ -252,8 +348,9 @@ def create_app(
     def update_basket(basket_id: str, payload: BasketPayload) -> dict[str, Any]:
         if store.get(basket_id) is None:
             raise HTTPException(status_code=404, detail="Basket not found.")
+        database = get_db()
         name = _validated_name(payload.name)
-        known = set(db.ticker_lookup())
+        known = set(database.ticker_lookup())
         tickers = _normalized_tickers(payload, known_tickers=known)
         color = _safe_color(payload.color, "") if payload.color else None
         return store.update(
@@ -295,12 +392,13 @@ def create_app(
             _spec_from_payload(basket, index, PALETTE[index % len(PALETTE)])
             for index, basket in enumerate(payload.baskets)
         ]
+        database = get_db()
         names = {
-            ticker: info["name"] for ticker, info in db.ticker_lookup().items()
+            ticker: info["name"] for ticker, info in database.ticker_lookup().items()
         }
         try:
             return compare_baskets(
-                prices=db.prices(),
+                prices=database.prices(),
                 specs=specs,
                 start=payload.start,
                 end=payload.end,

@@ -214,6 +214,127 @@ code {
   margin-top: 18px;
 }
 
+.ingest-card {
+  margin-top: 18px;
+  padding: 14px 18px;
+}
+
+.ingest-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.ingest-heading h2 {
+  font-size: 15.5px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+}
+
+.progress-track {
+  height: 8px;
+  margin-top: 13px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e8eef8;
+}
+
+.progress-bar {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2563eb, #4f46e5);
+  transition: width 0.35s ease;
+}
+
+.ingest-foot {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ingest-card.is-success {
+  border-color: #bbf7d0;
+  background: #f7fffb;
+}
+
+.ingest-card.is-success .progress-bar {
+  background: var(--positive);
+}
+
+.ingest-card.is-error {
+  border-color: #fecaca;
+  background: #fffafa;
+}
+
+.ingest-card.is-error .progress-bar {
+  background: var(--negative);
+}
+
+.database-empty {
+  margin-top: 18px;
+  padding: 46px 24px;
+  text-align: center;
+}
+
+.database-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  box-shadow: 0 8px 18px -10px rgba(37, 99, 235, 0.9);
+}
+
+.database-empty h2 {
+  font-size: 21px;
+  letter-spacing: -0.02em;
+}
+
+.database-empty p {
+  max-width: 620px;
+  margin: 10px auto 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.database-empty .subtle {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.database-empty-error {
+  max-width: 620px;
+  margin: 14px auto 0 !important;
+  padding: 9px 12px;
+  border: 1px solid #fecaca;
+  border-radius: 9px;
+  background: #fef2f2;
+  color: #991b1b !important;
+  font-size: 12px !important;
+}
+
+input:disabled,
+select:disabled {
+  background: var(--surface-2);
+  color: var(--muted-2);
+  cursor: not-allowed;
+}
+
+.presets button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .results {
   display: flex;
   flex-direction: column;
@@ -1808,6 +1929,18 @@ button:focus-visible {
     padding: 12px;
   }
 
+  .ingest-card {
+    padding: 12px 14px;
+  }
+
+  .database-empty {
+    padding: 32px 16px;
+  }
+
+  .database-empty h2 {
+    font-size: 19px;
+  }
+
   .control-field,
   .control-field-grow {
     flex: 1 1 100%;
@@ -1833,7 +1966,7 @@ button:focus-visible {
     padding: 6px 4px;
   }
 
-  #apply-btn {
+  #db-action-btn {
     width: 100%;
   }
 

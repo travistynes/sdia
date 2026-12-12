@@ -110,15 +110,20 @@ def test_real_database_supports_dashboard_comparison():
         tickers=(TickerSpec("MSFT"), TickerSpec("PLTR")),
         rebalance="quarterly",
     )
+    full_start = meta["date_min"]
+    full_end = meta["date_max"]
+    pltr_first = next(
+        row["first_date"] for row in meta["tickers"] if row["ticker"] == "PLTR"
+    )
     ten_year = compare_baskets(
-        prices, [msft_pltr], "2016-12-08", "2026-12-07", mode="pct"
+        prices, [msft_pltr], full_start, full_end, mode="pct"
     )
     evolving = ten_year["series"][0]
-    assert evolving["metrics"]["start_date"] == "2016-12-08"
-    assert evolving["metrics"]["end_date"] == "2026-12-07"
+    assert evolving["metrics"]["start_date"] == full_start
+    assert evolving["metrics"]["end_date"] == full_end
     assert evolving["weight_summary"]["initial_constituent_count"] == 1
     assert evolving["additions"] == [
-        {"ticker": "PLTR", "date": "2020-09-30", "weight_pct": 50.0}
+        {"ticker": "PLTR", "date": pltr_first, "weight_pct": 50.0}
     ]
     assert all(value is not None for value in evolving["values"])
 
@@ -131,9 +136,9 @@ def test_real_database_supports_dashboard_comparison():
         rebalance="quarterly",
     )
     baseline = compare_baskets(
-        prices, [msft_only], "2016-12-08", "2026-12-07", mode="pct"
+        prices, [msft_only], full_start, full_end, mode="pct"
     )["series"][0]
-    entry_index = ten_year["dates"].index("2020-09-30")
+    entry_index = ten_year["dates"].index(pltr_first)
     assert evolving["values"][entry_index] == pytest.approx(
         baseline["values"][entry_index]
     )
