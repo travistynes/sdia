@@ -419,6 +419,31 @@ def test_compare_handles_ticker_with_gap(client):
 # ----------------------------------------------------------------------
 # First-run database building / ingestion jobs
 # ----------------------------------------------------------------------
+def test_sample_baskets_are_derived_from_current_data(tmp_path, fixture_db):
+    app = create_app(
+        db_path=fixture_db,
+        baskets_path=tmp_path / "baskets.json",
+        seed_samples=True,
+    )
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        available = {row["ticker"] for row in meta["tickers"]}
+        sectors = {row["sector"] for row in meta["tickers"]}
+        baskets = client.get("/api/baskets").json()["baskets"]
+
+        assert baskets
+        assert all(
+            ticker["ticker"] in available
+            for basket in baskets
+            for ticker in basket["tickers"]
+        )
+        assert all(
+            any(sector in basket["name"] for sector in sectors)
+            or basket["name"] == "Broad sample"
+            for basket in baskets
+        )
+
+
 def test_first_run_without_database_serves_ui_and_status(tmp_path, fixture_db):
     app = create_app(
         db_path=tmp_path / "stocks.sqlite",

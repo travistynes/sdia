@@ -30,25 +30,6 @@ PALETTE = [
     "#4f46e5",
 ]
 
-DEFAULT_BASKETS = [
-    {
-        "name": "Mega-Cap Tech",
-        "weighting": "equal",
-        "tickers": ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META"],
-    },
-    {
-        "name": "Mega-Cap Tech ex-AAPL",
-        "weighting": "equal",
-        "tickers": ["MSFT", "NVDA", "AMZN", "GOOGL", "META"],
-    },
-    {
-        "name": "Defensive Core",
-        "weighting": "equal",
-        "tickers": ["JNJ", "PG", "KO", "PEP", "COST"],
-    },
-]
-
-
 class BasketStoreError(RuntimeError):
     """Raised when the basket store is unreadable or an operation is invalid."""
 
@@ -58,9 +39,8 @@ def _now() -> str:
 
 
 class BasketStore:
-    def __init__(self, path: str | Path, seed_samples: bool = True) -> None:
+    def __init__(self, path: str | Path) -> None:
         self.path = Path(path).expanduser().resolve()
-        self.seed_samples = seed_samples
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------
@@ -69,29 +49,9 @@ class BasketStore:
     def _empty_state(self) -> dict[str, Any]:
         return {"format_version": 1, "baskets": []}
 
-    def _seed_state(self) -> dict[str, Any]:
-        state = self._empty_state()
-        for index, seed in enumerate(DEFAULT_BASKETS):
-            state["baskets"].append(
-                {
-                    "id": uuid.uuid4().hex,
-                    "name": seed["name"],
-                    "color": PALETTE[index % len(PALETTE)],
-                    "weighting": seed["weighting"],
-                    "rebalance": DEFAULT_REBALANCE,
-                    "tickers": [
-                        {"ticker": ticker, "weight": 1.0, "excluded": False}
-                        for ticker in seed["tickers"]
-                    ],
-                    "created_at": _now(),
-                    "updated_at": _now(),
-                }
-            )
-        return state
-
     def _read_locked(self) -> dict[str, Any]:
         if not self.path.exists():
-            state = self._seed_state() if self.seed_samples else self._empty_state()
+            state = self._empty_state()
             self._write_locked(state)
             return state
         try:
@@ -247,3 +207,72 @@ class BasketStore:
             state["baskets"].append(basket)
             self._write_locked(state)
             return basket
+
+
+def seed_sample_baskets(
+    store: BasketStore, tickers: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Create a few sample baskets from the sectors in the current database.
+
+    Samples are intentionally derived from whatever data is available, so a new
+    database with renamed sectors or a changed constituent list cannot leave the
+    UI with pre-seeded baskets referencing missing tickers. Existing basket
+    stores are never modified.
+    """
+    if store.path.exists() or not tickers:
+        return []
+
+    groups: dict[str, list[str]] = {}
+    for row in tickers:
+        ticker = str(row.get("ticker") or "").strip()
+        if not ticker:
+            continue
+        sector = str(row.get("sector") or "Unclassified")
+        groups.setdefault(sector, []).append(ticker)
+    if not groups:
+        return []
+
+    ordered = sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
+    samples: list[tuple[str, list[str]]] = []
+    used: set[str] = set()
+
+    sector, symbols = ordered[0]
+    primary = sorted(symbols)[:5]
+    if primary:
+        samples.append((f"{sector} sample", primary))
+        used.update(primary)
+    if len(primary) >= 2:
+        samples.append((f"{sector} ex-{primary[0]}", primary[1:]))
+
+    for other_sector, other_symbols in ordered[1:]:
+        extra = [ticker for ticker in sorted(other_symbols) if ticker not in used][:5]
+        if extra:
+            samples.append((f"{other_sector} sample", extra))
+            used.update(extra)
+            break
+
+    if len(samples) < 3:
+        remaining = [
+            row["ticker"]
+            for row in sorted(tickers, key=lambda item: str(item.get("ticker")))
+            if row.get("ticker") and row["ticker"] not in used
+        ]
+        extra = [ticker for ticker in remaining if ticker not in used][:5]
+        if extra:
+            samples.append(("Broad sample", extra))
+
+    created: list[dict[str, Any]] = []
+    for index, (name, sample_tickers) in enumerate(samples[:3]):
+        created.append(
+            store.create(
+                name=name[:80],
+                weighting="equal",
+                tickers=[
+                    {"ticker": ticker, "weight": 1.0, "excluded": False}
+                    for ticker in sample_tickers
+                ],
+                color=PALETTE[index % len(PALETTE)],
+                rebalance=DEFAULT_REBALANCE,
+            )
+        )
+    return created

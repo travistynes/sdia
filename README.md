@@ -1,4 +1,4 @@
-# S&P 500 Data Pipeline & Basket Lab
+# Stock Data Research Analysis
 
 This repository has two parts:
 
@@ -27,19 +27,21 @@ Basket Lab lets you:
 - Choose **no, monthly, quarterly, or annual** periodic rebalancing; constituent
   additions always trigger a rebalance.
 - Exclude individual holdings with a toggle, or duplicate a basket to compare it
-  with and without a name (the seeded "Mega-Cap Tech" / "Mega-Cap Tech ex-AAPL"
-  pair is an example).
-- Pick a start/end date within the dataset bounds, with 1Y / 3Y / 5Y / 10Y / Max
-  presets.
-- Display percent return (starting at 0%), growth of $10,000, or a base-100
-  index across an interactive multi-series chart.
+  with and without a name.
+- Add every company in the current sector filter in one click; when the filter is
+  "All sectors", this selects all constituents in the database.
+- Pick a start/end date within the dataset bounds. **YTD is the default**, with
+  YTD / 1Y / 3Y / 5Y / 10Y / Max presets.
+- Compare cumulative performance on a **growth-of-$10,000** chart; summary cards
+  and tooltips also show percent returns.
 - Hover for exact dates/values, toggle series from the legend, and download the
   aligned series as CSV.
 - Review total return, final value of a $10,000 investment, CAGR, max drawdown
   (with peak/trough dates), trading days, and explicit calculation notes per
   basket.
-- Save baskets between sessions in `app/data/baskets.json` (created on first run
-  with three sample baskets).
+- Save baskets between sessions in `app/data/baskets.json`. When a database is
+  first available, up to three sample baskets are generated from the sectors and
+  tickers in that database (no hardcoded constituents or sector names).
 - Work on a fresh checkout with no database: the UI explains what is needed and
   provides a **Build database** action with progress. Once the database exists,
   the same button becomes **Update database** and appends completed daily closes
@@ -105,8 +107,10 @@ addition/exit/rebalance continuity, cash-flat handling when all constituents
 leave, missing tickers, empty and single-stock baskets, invalid ranges, basket
 persistence, the read-only DB connection, all API endpoints, first-run DB
 creation, incremental updates, ingestion failure/busy handling, and a smoke test
-against the real `stocks.sqlite`. Ingestion tests inject fake market data and
-never call Yahoo Finance.
+against the real `stocks.sqlite`. The real-database test derives tickers,
+sectors, and date coverage from current metadata, and sample baskets are
+generated from the active database rather than a fixed constituent list.
+Ingestion tests inject fake market data and never call Yahoo Finance.
 
 ### Return methodology
 
@@ -124,8 +128,9 @@ never call Yahoo Finance.
   filled backwards). When one or more constituents enter, the portfolio is
   rebalanced to target weights at that day's closing prices. The index level is
   unchanged by the addition: existing holdings are reallocated, not restarted.
-  Example: MSFT + PLTR starts with MSFT at 100% in 2016 and rebalances to 50/50
-  when PLTR's first price appears in 2020.
+  Example: a basket containing one long-history constituent and one later IPO
+  starts with the long-history constituent at 100% and rebalances to 50/50 when
+  the IPO's first price appears.
 - **Constituent exits:** if a constituent's last valid price precedes the end of
   the selected window, it leaves the index at that last close. Its value is
   reallocated to the remaining active constituents at target weights, so the

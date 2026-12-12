@@ -1471,6 +1471,26 @@ button:focus-visible {
   grid-column: 1 / -1;
 }
 
+.select-all-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.select-all-row .field-hint {
+  max-width: 72%;
+}
+
+.select-all-row .small {
+  flex: 0 0 auto;
+}
+
 .search-count {
   color: var(--muted);
   font-size: 11px;
@@ -2034,6 +2054,16 @@ button:focus-visible {
   .search-block {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .select-all-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .select-all-row .field-hint {
+    max-width: 100%;
+  }
+
 
   .search-results {
     max-height: 230px;

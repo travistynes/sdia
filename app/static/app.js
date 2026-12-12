@@ -16,6 +16,7 @@ const PALETTE = [
   "#4f46e5",
 ];
 const MAX_COMPARE = 10;
+const DISPLAY_MODE = "growth_10k";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const REBALANCE_LABELS = {
   none: "No periodic rebalance",
@@ -35,7 +36,6 @@ const dom = {
   presets: $("#presets"),
   start: $("#start-date"),
   end: $("#end-date"),
-  mode: $("#mode-select"),
   rangeNote: $("#range-note"),
   dbAction: $("#db-action-btn"),
   workspace: $("#workspace"),
@@ -76,6 +76,8 @@ const dom = {
   editorSave: $("#editor-save"),
   search: $("#ticker-search"),
   sector: $("#sector-filter"),
+  selectAllHint: $("#select-all-hint"),
+  addSectorAll: $("#add-sector-all"),
   searchCount: $("#search-count"),
   searchResults: $("#search-results"),
   selectedList: $("#selected-list"),
@@ -97,7 +99,6 @@ const state = {
   activeIds: new Set(),
   hiddenIds: new Set(),
   range: { start: null, end: null },
-  mode: "pct",
   result: null,
   requestSeq: 0,
   loading: false,
@@ -174,7 +175,7 @@ function fmtMoney(value) {
   return `$${nf.format(Math.round(value))}`;
 }
 
-function fmtDisplayValue(value, mode = state.mode) {
+function fmtDisplayValue(value, mode = DISPLAY_MODE) {
   if (value == null || !Number.isFinite(value)) return "—";
   if (mode === "growth_10k") return fmtMoney(value);
   if (mode === "base_100") return nf2.format(value);
@@ -269,6 +270,10 @@ async function api(path, options = {}) {
 /* ------------------------------------------------------------------ */
 /* Date helpers                                                        */
 /* ------------------------------------------------------------------ */
+function startOfYear(iso) {
+  return `${iso.slice(0, 4)}-01-01`;
+}
+
 function shiftYears(iso, years) {
   const date = parseIso(iso);
   const month = date.getUTCMonth();
@@ -291,8 +296,11 @@ function presetRange(preset) {
   const min = state.meta.date_min;
   const max = state.meta.date_max;
   if (preset === "max") return { start: min, end: max };
-  const years = { "1y": 1, "3y": 3, "5y": 5, "10y": 10 }[preset];
   const end = clampIso(state.range.end || max, min, max);
+  if (preset === "ytd") {
+    return { start: clampIso(startOfYear(end), min, max), end };
+  }
+  const years = { "1y": 1, "3y": 3, "5y": 5, "10y": 10 }[preset];
   const start = clampIso(shiftYears(end, years), min, max);
   return { start, end };
 }
@@ -338,7 +346,6 @@ async function initialiseDatabase() {
 function setControlsEnabled(enabled) {
   dom.start.disabled = !enabled;
   dom.end.disabled = !enabled;
-  dom.mode.disabled = !enabled;
   dom.newBasket.disabled = !enabled;
   $$("button[data-preset]", dom.presets).forEach((button) => {
     button.disabled = !enabled;
@@ -414,7 +421,6 @@ async function loadMarketData({ preserve = false } = {}) {
           range: { ...state.range },
           activeIds: new Set(state.activeIds),
           hiddenIds: new Set(state.hiddenIds),
-          mode: state.mode,
           oldDateMax: state.meta.date_max,
           activePreset:
             dom.presets.querySelector("button.is-active")?.dataset.preset || null,
@@ -433,12 +439,10 @@ async function loadMarketData({ preserve = false } = {}) {
   state.baskets = basketData.baskets || [];
 
   if (previous) {
-    state.mode = previous.mode;
     state.hiddenIds = previous.hiddenIds;
   } else {
     state.hiddenIds = new Set();
   }
-  dom.mode.value = state.mode;
 
   const min = meta.date_min;
   const max = meta.date_max;
@@ -447,8 +451,11 @@ async function loadMarketData({ preserve = false } = {}) {
   dom.end.min = min;
   dom.end.max = max;
 
-  let start = clampIso(shiftYears(max, 5), min, max);
+  let start = clampIso(startOfYear(max), min, max);
   let end = max;
+  if (start >= end) {
+    start = clampIso(shiftYears(end, 5), min, max);
+  }
   if (previous) {
     end = clampIso(previous.range.end, min, max);
     const wasAtOldMax = previous.range.end >= previous.oldDateMax;
@@ -458,6 +465,9 @@ async function loadMarketData({ preserve = false } = {}) {
     if (previous.activePreset === "max") {
       start = min;
       end = max;
+    } else if (previous.activePreset === "ytd") {
+      if (wasAtOldMax) end = max;
+      start = clampIso(startOfYear(end), min, max);
     } else if (years) {
       if (wasAtOldMax) end = max;
       start = clampIso(shiftYears(end, years), min, max);
@@ -465,8 +475,11 @@ async function loadMarketData({ preserve = false } = {}) {
       start = clampIso(previous.range.start, min, max);
     }
     if (!start || !end || start >= end) {
-      start = clampIso(shiftYears(max, 5), min, max);
+      start = clampIso(startOfYear(max), min, max);
       end = max;
+      if (start >= end) {
+        start = clampIso(shiftYears(end, 5), min, max);
+      }
     }
   }
   state.range = { start, end };
@@ -661,10 +674,6 @@ function bindEvents() {
 
   dom.start.addEventListener("change", onDateInput);
   dom.end.addEventListener("change", onDateInput);
-  dom.mode.addEventListener("change", () => {
-    state.mode = dom.mode.value;
-    scheduleRefresh(0);
-  });
   dom.dbAction.addEventListener("click", startIngestion);
 
   dom.newBasket.addEventListener("click", () => openEditor(null));
@@ -730,7 +739,9 @@ function bindEvents() {
     if (!state.editor) return;
     state.editor.sector = dom.sector.value;
     renderSearchResults();
+    updateSectorAddButton();
   });
+  dom.addSectorAll.addEventListener("click", addAllInSector);
   dom.searchResults.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-add-ticker]");
     if (!button || !state.editor) return;
@@ -851,7 +862,7 @@ async function refresh() {
   const payload = {
     start: state.range.start,
     end: state.range.end,
-    mode: state.mode,
+    mode: DISPLAY_MODE,
     baskets: baskets.map((basket) => ({
       id: basket.id,
       name: basket.name,
@@ -1870,6 +1881,7 @@ function renderSearchResults() {
   const query = state.editor.search.trim().toLowerCase();
   const sector = state.editor.sector;
   const selected = new Set(state.editor.tickers.map((ticker) => ticker.ticker));
+  updateSectorAddButton();
 
   const matches = state.tickers.filter((ticker) => {
     if (sector && ticker.sector !== sector) return false;
@@ -1932,6 +1944,58 @@ function renderSearchResults() {
     .join("");
 }
 
+function sectorFilterMatches() {
+  if (!state.editor) return [];
+  const sector = state.editor.sector;
+  return state.tickers.filter((ticker) => !sector || ticker.sector === sector);
+}
+
+function updateSectorAddButton() {
+  if (!state.editor) return;
+  const matches = sectorFilterMatches();
+  const selected = new Set(state.editor.tickers.map((ticker) => ticker.ticker));
+  const available = matches.filter((ticker) => !selected.has(ticker.ticker)).length;
+  const scope = state.editor.sector
+    ? `in ${state.editor.sector}`
+    : "across all sectors";
+  dom.addSectorAll.disabled = available === 0;
+  dom.addSectorAll.textContent = available ? `Select all ${available}` : "All selected";
+  dom.selectAllHint.textContent = `Add every remaining company ${scope}, regardless of the search text.`;
+}
+
+function addAllInSector() {
+  if (!state.editor) return;
+  const selected = new Set(state.editor.tickers.map((ticker) => ticker.ticker));
+  const additions = sectorFilterMatches().filter(
+    (ticker) => !selected.has(ticker.ticker)
+  );
+  if (additions.length === 0) {
+    toast("Every company in the current sector filter is already selected.");
+    return;
+  }
+  const scope = state.editor.sector
+    ? `all ${additions.length} remaining companies in “${state.editor.sector}”`
+    : `all ${additions.length} remaining companies in every sector`;
+  if (!confirm(`Add ${scope} to this basket?`)) return;
+
+  additions.forEach((meta) => {
+    state.editor.tickers.push({
+      ticker: meta.ticker,
+      name: meta.name,
+      sector: meta.sector,
+      first_date: meta.first_date,
+      weight: 1,
+      excluded: false,
+    });
+  });
+  renderSearchResults();
+  renderSelectedList();
+  updateWeightComputed();
+  toast(
+    `Added ${nf.format(additions.length)} compan${additions.length === 1 ? "y" : "ies"}.`
+  );
+}
+
 function addTicker(tickerSymbol) {
   if (!state.editor) return;
   if (state.editor.tickers.some((ticker) => ticker.ticker === tickerSymbol)) return;
@@ -1976,6 +2040,7 @@ function normalizedEditorWeights() {
 
 function renderSelectedList() {
   if (!state.editor) return;
+  updateSectorAddButton();
   const { active, percentages } = normalizedEditorWeights();
   dom.selectedCount.textContent = String(state.editor.tickers.length);
   dom.clearTickers.disabled = state.editor.tickers.length === 0;

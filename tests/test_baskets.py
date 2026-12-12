@@ -1,4 +1,4 @@
-"""Tests for basket persistence."""
+"""Tests for basket persistence and data-aware sample seeding."""
 
 from __future__ import annotations
 
@@ -7,36 +7,72 @@ from pathlib import Path
 
 import pytest
 
-from app.baskets import DEFAULT_BASKETS, PALETTE, BasketStore, BasketStoreError
+from app.baskets import PALETTE, BasketStore, BasketStoreError, seed_sample_baskets
 
 TICKERS = [
     {"ticker": "AAA", "weight": 1.0, "excluded": False},
     {"ticker": "BBB", "weight": 2.0, "excluded": False},
 ]
 
+SAMPLE_ROWS = [
+    {"ticker": ticker, "sector": sector}
+    for ticker, sector in [
+        ("AAA", "Zeta"),
+        ("BBB", "Zeta"),
+        ("CCC", "Zeta"),
+        ("DDD", "Zeta"),
+        ("EEE", "Omega"),
+        ("FFF", "Omega"),
+    ]
+]
 
-def test_missing_file_is_seeded_with_sample_baskets(tmp_path: Path):
+
+def test_sample_baskets_are_built_from_supplied_data(tmp_path: Path):
     path = tmp_path / "baskets.json"
-    store = BasketStore(path, seed_samples=True)
+    store = BasketStore(path)
 
-    baskets = store.list()
+    created = seed_sample_baskets(store, SAMPLE_ROWS)
 
-    assert len(baskets) == len(DEFAULT_BASKETS)
-    assert [basket["name"] for basket in baskets] == [item["name"] for item in DEFAULT_BASKETS]
-    assert len({basket["color"] for basket in baskets}) == len(baskets)
-    assert all(basket["color"] in PALETTE for basket in baskets)
-    assert all(basket["rebalance"] == "quarterly" for basket in baskets)
+    assert 1 <= len(created) <= 3
     assert path.exists()
+    assert len({basket["color"] for basket in created}) == len(created)
+    assert all(basket["color"] in PALETTE for basket in created)
+    assert all(basket["rebalance"] == "quarterly" for basket in created)
+    assert all(
+        ticker["ticker"] in {row["ticker"] for row in SAMPLE_ROWS}
+        for basket in created
+        for ticker in basket["tickers"]
+    )
+    # Names are derived from the supplied sector values, not a hardcoded list.
+    assert all(
+        any(row["sector"] in basket["name"] for row in SAMPLE_ROWS)
+        or basket["name"] == "Broad sample"
+        for basket in created
+    )
+
+    # A second call must not add more samples once the store exists.
+    assert seed_sample_baskets(store, SAMPLE_ROWS) == []
+    assert len(store.list()) == len(created)
 
 
-def test_no_seed_creates_empty_store(tmp_path: Path):
-    store = BasketStore(tmp_path / "baskets.json", seed_samples=False)
+def test_sample_seeding_handles_empty_or_existing_store(tmp_path: Path):
+    store = BasketStore(tmp_path / "empty.json")
+    assert seed_sample_baskets(store, []) == []
+    assert store.list() == []
+
+    store.create("Existing", "equal", TICKERS)
+    assert seed_sample_baskets(store, SAMPLE_ROWS) == []
+    assert [basket["name"] for basket in store.list()] == ["Existing"]
+
+
+def test_missing_file_creates_empty_store(tmp_path: Path):
+    store = BasketStore(tmp_path / "baskets.json")
     assert store.list() == []
 
 
 def test_create_update_delete_and_persistence(tmp_path: Path):
     path = tmp_path / "baskets.json"
-    store = BasketStore(path, seed_samples=False)
+    store = BasketStore(path)
 
     created = store.create(
         name="My Basket", weighting="custom", tickers=TICKERS, color="#123456"
@@ -47,7 +83,7 @@ def test_create_update_delete_and_persistence(tmp_path: Path):
     assert created["rebalance"] == "quarterly"
     assert created["tickers"] == TICKERS
 
-    reloaded = BasketStore(path, seed_samples=False)
+    reloaded = BasketStore(path)
     assert len(reloaded.list()) == 1
     assert reloaded.get(created["id"])["name"] == "My Basket"
 
@@ -69,7 +105,7 @@ def test_create_update_delete_and_persistence(tmp_path: Path):
 
 
 def test_duplicate_basket_gets_unique_name_and_new_color(tmp_path: Path):
-    store = BasketStore(tmp_path / "baskets.json", seed_samples=False)
+    store = BasketStore(tmp_path / "baskets.json")
     first = store.create("Tech", "equal", TICKERS)
 
     copy = store.duplicate(first["id"])
@@ -85,7 +121,7 @@ def test_duplicate_basket_gets_unique_name_and_new_color(tmp_path: Path):
 
 
 def test_duplicate_missing_basket_raises(tmp_path: Path):
-    store = BasketStore(tmp_path / "baskets.json", seed_samples=False)
+    store = BasketStore(tmp_path / "baskets.json")
     with pytest.raises(BasketStoreError, match="not found"):
         store.duplicate("does-not-exist")
 
@@ -111,7 +147,7 @@ def test_old_store_without_rebalance_is_migrated_in_memory(tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    store = BasketStore(path, seed_samples=False)
+    store = BasketStore(path)
 
     assert store.get("legacy")["rebalance"] == "quarterly"
 
@@ -119,7 +155,7 @@ def test_old_store_without_rebalance_is_migrated_in_memory(tmp_path: Path):
 def test_corrupt_store_raises_clear_error(tmp_path: Path):
     path = tmp_path / "baskets.json"
     path.write_text("this is not json", encoding="utf-8")
-    store = BasketStore(path, seed_samples=False)
+    store = BasketStore(path)
 
     with pytest.raises(BasketStoreError, match="Could not read basket store"):
         store.list()
@@ -127,7 +163,7 @@ def test_corrupt_store_raises_clear_error(tmp_path: Path):
 
 def test_store_file_has_versioned_atomic_format(tmp_path: Path):
     path = tmp_path / "baskets.json"
-    store = BasketStore(path, seed_samples=False)
+    store = BasketStore(path)
     store.create("One", "equal", TICKERS)
 
     payload = json.loads(path.read_text(encoding="utf-8"))

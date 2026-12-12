@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.baskets import PALETTE, BasketStore, BasketStoreError
+from app.baskets import PALETTE, BasketStore, BasketStoreError, seed_sample_baskets
 from app.db import DatabaseError, StockDatabase
 from app.ingest import IngestionManager, IngestBusy
 from app.returns import (
@@ -165,7 +165,7 @@ def create_app(
         or os.environ.get("SDIA_BASKETS_PATH")
         or (PROJECT_ROOT / "app" / "data" / "baskets.json")
     )
-    store = BasketStore(resolved_baskets, seed_samples=seed_samples)
+    store = BasketStore(resolved_baskets)
 
     def load_database() -> tuple[StockDatabase | None, str | None]:
         if not resolved_db.is_file():
@@ -326,6 +326,13 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/baskets")
     def list_baskets() -> dict[str, Any]:
+        database = app.state.db
+        if database is None and not store.path.exists():
+            # Do not create an empty basket file before the database exists;
+            # that would prevent data-aware sample seeding after a build.
+            return {"baskets": [], "count": 0}
+        if seed_samples and database is not None:
+            seed_sample_baskets(store, database.meta()["tickers"])
         baskets = store.list()
         return {"baskets": baskets, "count": len(baskets)}
 
