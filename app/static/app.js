@@ -560,9 +560,13 @@ function showIngest(job) {
     if (running) dom.databaseEmpty.hidden = true;
     else if (job.state === "error") dom.databaseEmpty.hidden = false;
   }
+  const upToDate =
+    job.state === "success" && job.summary && job.summary.up_to_date === true;
   dom.ingestTitle.textContent =
     job.state === "success"
-      ? "Database ready"
+      ? upToDate
+        ? "Database up to date"
+        : "Database ready"
       : job.state === "error"
         ? "Database build failed"
         : job.mode === "incremental"
@@ -591,15 +595,19 @@ function showIngest(job) {
       job.mode === "incremental" && Number.isFinite(netNew)
         ? netNew > 0
           ? ` · ${nf.format(netNew)} new rows`
-          : " · no new completed rows"
+          : " · no newer completed rows"
         : "";
-    dom.ingestFoot.textContent = summary.date_max
-      ? `${nf.format(summary.ticker_count || 0)} tickers · latest ${formatDate(
-          summary.date_max
-        )} · ${nf.format(summary.price_rows || 0)} adjusted-close rows${netLabel}${
-          failed ? ` · ${failed} ticker(s) failed — see terminal` : ""
-        }.`
-      : "The market database is ready.";
+    dom.ingestFoot.textContent = upToDate
+      ? summary.date_max
+        ? `Already up to date through ${formatDate(summary.date_max)}.`
+        : "Already up to date."
+      : summary.date_max
+        ? `${nf.format(summary.ticker_count || 0)} tickers · latest ${formatDate(
+            summary.date_max
+          )} · ${nf.format(summary.price_rows || 0)} adjusted-close rows${netLabel}${
+            failed ? ` · ${failed} ticker(s) failed — see terminal` : ""
+          }.`
+        : "The market database is ready.";
   } else {
     dom.ingestFoot.textContent = job.error || "Review the terminal log and retry.";
   }
@@ -646,12 +654,21 @@ async function pollIngest() {
 async function handleIngestSuccess(job) {
   if (state.ingestHandled) return;
   state.ingestHandled = true;
+  const summary = job.summary || {};
+  if (summary.up_to_date) {
+    // Nothing changed; keep the existing comparison and chart untouched.
+    toast(
+      summary.date_max
+        ? `Database is already up to date through ${formatDate(summary.date_max)}.`
+        : "Database is already up to date."
+    );
+    return;
+  }
   try {
     const status = await api("/api/db/status");
     state.dbStatus = status;
     applyDatabaseStatus(status);
     await loadMarketData({ preserve: Boolean(state.meta) });
-    const summary = job.summary || {};
     toast(
       summary.date_max
         ? `Database ready through ${formatDate(summary.date_max)}.`

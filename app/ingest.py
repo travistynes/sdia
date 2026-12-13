@@ -193,9 +193,16 @@ class IngestionManager:
                 self._state.phase = "done"
                 self._state.percent = 100.0
                 self._state.current = self._state.total
-                self._state.message = (
-                    "Database build complete." if mode == "full" else "Database update complete."
-                )
+                if summary.get("up_to_date"):
+                    self._state.message = (
+                        summary.get("message") or "Database is already up to date."
+                    )
+                else:
+                    self._state.message = (
+                        "Database build complete."
+                        if mode == "full"
+                        else "Database update complete."
+                    )
                 self._state.summary = summary
                 self._state.finished_at = _now()
             self._log(self._state.message)

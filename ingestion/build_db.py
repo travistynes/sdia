@@ -6,11 +6,15 @@ Full 10-year rebuild (writes ``ingestion/stocks.sqlite`` by default)::
 
     python ingestion/build_db.py --mode full
 
-Incremental update from the database's latest available date::
+Incremental update for dates after the latest stored date::
 
     python ingestion/build_db.py --mode incremental
 
-Update from an explicit start date, or write to another location::
+If the latest completed trading day is already stored, incremental mode makes
+no download request and reports that the database is up to date.
+
+Update from an explicit start date (to force refreshing older rows), or write to
+another location::
 
     python ingestion/build_db.py --mode incremental --start 2024-01-02 \
         --db-path ../stocks.sqlite
@@ -63,6 +67,16 @@ def _as_date(value: str | date | None) -> date | None:
     if isinstance(value, date):
         return value
     return date.fromisoformat(str(value))
+
+
+def _contains_weekday(start_date: date, end_date: date) -> bool:
+    """Whether the half-open [start, end) range contains a weekday."""
+    current = start_date
+    while current < end_date:
+        if current.weekday() < 5:
+            return True
+        current += timedelta(days=1)
+    return False
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -353,19 +367,31 @@ def build_database(
                 "The existing database has no usable adjusted-close data; "
                 "run a full build instead."
             )
-        # Start at (not after) the latest stored date so any adjusted-close
-        # revision for that date is refreshed. INSERT OR REPLACE keeps the
-        # (ticker, trade_date) primary key unique.
-        start_date = _as_date(start) or last_trade_date
+        # Automatic updates start after the latest stored date. Re-fetching the
+        # last stored date was only needed to refresh adjusted-close revisions;
+        # it caused a redundant download even when the database was current.
+        # Pass an explicit --start to refresh an earlier date when needed.
+        start_date = _as_date(start) or (last_trade_date + timedelta(days=1))
     else:
         start_date = _as_date(start) or full_start
 
     before_summary = _read_db_summary(path)
-    if start_date >= end_date:
-        message = (
-            "No completed trading days to fetch: the requested start date is "
-            "not before the exclusive end date."
+    no_trading_window = (
+        mode == "incremental" and not _contains_weekday(start_date, end_date)
+    )
+    if start_date >= end_date or no_trading_window:
+        latest = (
+            last_trade_date
+            if mode == "incremental"
+            else _as_date(before_summary["date_max"])
         )
+        if mode == "incremental" and latest is not None:
+            message = f"Database is already up to date through {latest.isoformat()}."
+        else:
+            message = (
+                "No completed trading days to fetch: the requested start date is "
+                "not before the exclusive end date."
+            )
         log(message)
         notify("finalizing", 1, 1, message)
         summary = _read_db_summary(path)
@@ -377,6 +403,7 @@ def build_database(
             "rows_written": 0,
             "price_rows_before": before_summary["price_rows"],
             "net_new_rows": 0,
+            "up_to_date": mode == "incremental",
             "tickers_succeeded": 0,
             "tickers_failed": [],
             "constituent_count": summary["ticker_count"],
@@ -432,6 +459,7 @@ def build_database(
         succeeded: set[str] = set()
         resolved: set[str] = set()
         rows_written = 0
+        download_error_seen = False
 
         for attempt in range(1, max_retries + 1):
             if not pending:
@@ -457,6 +485,7 @@ def build_database(
                             downloader=downloader,
                         )
                     except Exception as exc:  # network/batch failure
+                        download_error_seen = True
                         log(f"Batch error ({batch[0]}..{batch[-1]}): {exc}")
                         for yahoo_ticker in batch:
                             retry[yahoo_ticker] = pending[yahoo_ticker]
@@ -496,15 +525,29 @@ def build_database(
         failed_canonical = sorted(
             yahoo_to_meta[yt][0] for yt in failed_yahoo if yt in yahoo_to_meta
         )
-        if failed_yahoo:
+        all_empty_incremental = (
+            mode == "incremental"
+            and total > 0
+            and not succeeded
+            and not download_error_seen
+        )
+        if all_empty_incremental:
+            # Weekends/holidays can produce no bars without being an error.
+            failed_canonical = []
             log(
-                "Failed/empty tickers after retries "
-                f"({len(failed_yahoo)}): {', '.join(failed_canonical)}"
+                "No newer completed trading days were returned; "
+                "the database is already up to date."
             )
-        if total and not succeeded:
-            raise RuntimeError(
-                "No ticker downloads succeeded; the database was not updated."
-            )
+        else:
+            if failed_yahoo:
+                log(
+                    "Failed/empty tickers after retries "
+                    f"({len(failed_yahoo)}): {', '.join(failed_canonical)}"
+                )
+            if total and not succeeded:
+                raise RuntimeError(
+                    "No ticker downloads succeeded; the database was not updated."
+                )
         notify(
             "prices",
             total,
@@ -518,6 +561,14 @@ def build_database(
     checkpoint_database(path)
     summary = _read_db_summary(path)
     net_new_rows = summary["price_rows"] - before_summary["price_rows"]
+    up_to_date = mode == "incremental" and net_new_rows == 0
+    if up_to_date and summary["date_max"]:
+        message = f"Database is already up to date through {summary['date_max']}."
+    else:
+        message = (
+            f"Upserted {rows_written} fetched rows; "
+            f"net new rows: {net_new_rows}."
+        )
     result = {
         **summary,
         "mode": mode,
@@ -526,15 +577,18 @@ def build_database(
         "rows_written": rows_written,
         "price_rows_before": before_summary["price_rows"],
         "net_new_rows": net_new_rows,
+        "up_to_date": up_to_date,
         "tickers_succeeded": len(succeeded),
         "tickers_failed": failed_canonical,
         "constituent_count": len(constituents),
-        "message": (
-            f"Upserted {rows_written} fetched rows; "
-            f"net new rows: {net_new_rows}."
-        ),
+        "message": message,
     }
-    notify("finalizing", 1, 1, "Database build complete.")
+    notify(
+        "finalizing",
+        1,
+        1,
+        "Database is already up to date." if up_to_date else "Database build complete.",
+    )
     log(
         f"Finished {path}: {summary['price_rows']} rows "
         f"({net_new_rows} net new), {summary['ticker_count']} tickers, "
@@ -551,7 +605,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--mode",
         choices=("full", "incremental"),
         default="full",
-        help="full rebuild (default) or append/update from the latest stored date",
+        help="full rebuild (default) or update dates after the latest stored date",
     )
     parser.add_argument(
         "--db-path",
@@ -561,7 +615,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--start",
         default=None,
-        help="inclusive start date (YYYY-MM-DD); incremental defaults to latest stored date",
+        help=(
+            "inclusive start date (YYYY-MM-DD); incremental defaults to the day "
+            "after the latest stored date (use this to force re-fetching older dates)"
+        ),
     )
     parser.add_argument(
         "--end",

@@ -133,11 +133,12 @@ def test_incremental_update_appends_new_dates(tmp_path: Path):
 
     assert first_last == date(2024, 1, 5)
     assert summary["mode"] == "incremental"
-    assert summary["start"] == "2024-01-05"
+    assert summary["start"] == "2024-01-06"
     assert summary["end_exclusive"] == "2024-01-13"
     assert get_last_trade_date(db_path) == date(2024, 1, 12)
-    assert summary["rows_written"] == 2 * 6  # two tickers x five new dates + 1 refresh
-    assert summary["net_new_rows"] == 10  # five genuinely new dates per ticker
+    assert summary["rows_written"] == 2 * 5  # two tickers x five new weekdays
+    assert summary["net_new_rows"] == 10
+    assert summary["up_to_date"] is False
 
 
 def test_incremental_backfills_only_new_constituents(tmp_path: Path):
@@ -169,7 +170,7 @@ def test_incremental_backfills_only_new_constituents(tmp_path: Path):
         for call in calls
         for ticker in call["tickers"]
     }
-    assert by_ticker["AAA"] == "2024-01-05"
+    assert by_ticker["AAA"] == "2024-01-06"
     assert by_ticker["NEW"] == "2014-01-10"
     meta = StockDatabase(db_path).meta()
     new_ticker = next(row for row in meta["tickers"] if row["ticker"] == "NEW")
@@ -250,11 +251,18 @@ def test_build_fails_when_every_ticker_download_fails(tmp_path: Path):
         )
 
 
-def test_repeated_incremental_refetch_is_idempotent(tmp_path: Path):
+def test_incremental_when_already_current_is_noop(tmp_path: Path):
     db_path = tmp_path / "stocks.sqlite"
+    calls: list[dict] = []
+    constituent_calls: list[int] = []
+
+    def constituents():
+        constituent_calls.append(1)
+        return _constituents(["AAA", "BBB"])
+
     common = dict(
-        constituents_fetcher=lambda: _constituents(["AAA", "BBB"]),
-        downloader=_fake_downloader(),
+        constituents_fetcher=constituents,
+        downloader=_fake_downloader(calls),
         batch_pause=0,
         retry_pause=0,
     )
@@ -291,9 +299,11 @@ def test_repeated_incremental_refetch_is_idempotent(tmp_path: Path):
             con.close()
 
     before = snapshot()
+    download_calls_before = len(calls)
+    constituent_calls_before = len(constituent_calls)
 
-    # Same exclusive end as the full build: the incremental request re-fetches
-    # only the latest stored date, so every downloaded row replaces itself.
+    # The database already contains the most recent completed day. No network
+    # request (and no constituents request) should be made.
     summary = build_database(
         db_path=db_path,
         mode="incremental",
@@ -302,10 +312,124 @@ def test_repeated_incremental_refetch_is_idempotent(tmp_path: Path):
     )
     after = snapshot()
 
-    assert summary["rows_written"] == 2  # one replacement row per ticker
-    assert summary["net_new_rows"] == 0  # replacement, not an append
+    assert summary["up_to_date"] is True
+    assert summary["rows_written"] == 0
+    assert summary["net_new_rows"] == 0
     assert summary["price_rows_before"] == after[0]
-    assert after[0] == before[0]  # row count unchanged
-    assert after[1] == 0  # no duplicate (ticker, trade_date)
-    assert after[2] == before[2]  # identical keys and values
+    assert len(calls) == download_calls_before
+    assert len(constituent_calls) == constituent_calls_before
+    assert after[0] == before[0]
+    assert after[1] == 0
+    assert after[2] == before[2]
     assert get_last_trade_date(db_path) == date(2024, 1, 5)
+
+
+def test_incremental_weekend_window_skips_network(tmp_path: Path):
+    db_path = tmp_path / "stocks.sqlite"
+    calls: list[dict] = []
+    common = dict(
+        constituents_fetcher=lambda: _constituents(["AAA", "BBB"]),
+        downloader=_fake_downloader(calls),
+        batch_pause=0,
+        retry_pause=0,
+    )
+    build_database(
+        db_path=db_path,
+        mode="full",
+        start="2024-01-01",
+        end="2024-01-06",
+        **common,
+    )
+    calls.clear()
+
+    # Friday close is stored; Monday's end-exclusive window covers only the
+    # weekend, so there is nothing new to download.
+    summary = build_database(
+        db_path=db_path,
+        mode="incremental",
+        end="2024-01-08",
+        **common,
+    )
+
+    assert summary["up_to_date"] is True
+    assert summary["rows_written"] == 0
+    assert summary["net_new_rows"] == 0
+    assert calls == []
+
+
+def test_incremental_all_empty_response_is_treated_as_up_to_date(tmp_path: Path):
+    db_path = tmp_path / "stocks.sqlite"
+    build_database(
+        db_path=db_path,
+        mode="full",
+        start="2024-01-01",
+        end="2024-01-06",
+        constituents_fetcher=lambda: _constituents(["AAA", "BBB"]),
+        downloader=_fake_downloader(),
+        batch_pause=0,
+        retry_pause=0,
+    )
+
+    def empty_downloader(*, tickers, start, end, **kwargs):
+        return pd.DataFrame()
+
+    summary = build_database(
+        db_path=db_path,
+        mode="incremental",
+        end="2024-01-09",
+        constituents_fetcher=lambda: _constituents(["AAA", "BBB"]),
+        downloader=empty_downloader,
+        max_retries=1,
+        batch_pause=0,
+        retry_pause=0,
+    )
+
+    assert summary["up_to_date"] is True
+    assert summary["rows_written"] == 0
+    assert summary["net_new_rows"] == 0
+    assert summary["tickers_failed"] == []
+
+
+def test_manager_reports_up_to_date_without_downloading(tmp_path: Path):
+    db_path = tmp_path / "stocks.sqlite"
+    build_database(
+        db_path=db_path,
+        mode="full",
+        start="2024-01-01",
+        end="2024-01-06",
+        constituents_fetcher=lambda: _constituents(["AAA", "BBB"]),
+        downloader=_fake_downloader(),
+        batch_pause=0,
+        retry_pause=0,
+    )
+
+    def must_not_download(**kwargs):
+        raise AssertionError("up-to-date update must not call the downloader")
+
+    def must_not_fetch_constituents():
+        raise AssertionError("up-to-date update must not fetch constituents")
+
+    def builder(path: Path, mode: str, progress, logger):
+        return build_database(
+            db_path=path,
+            mode=mode,
+            end="2024-01-06",
+            constituents_fetcher=must_not_fetch_constituents,
+            downloader=must_not_download,
+            batch_pause=0,
+            retry_pause=0,
+        )
+
+    manager = IngestionManager(db_path, builder=builder)
+    manager.start("incremental")
+    deadline = time.time() + 10
+    status = manager.status()
+    while time.time() < deadline and status["state"] == "running":
+        time.sleep(0.02)
+        status = manager.status()
+
+    assert status["state"] == "success", status
+    assert status["summary"]["up_to_date"] is True
+    assert status["summary"]["rows_written"] == 0
+    assert status["summary"]["net_new_rows"] == 0
+    assert "already up to date" in status["message"].lower()

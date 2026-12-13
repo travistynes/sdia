@@ -87,11 +87,13 @@ Query connections open the price database with SQLite `mode=ro` +
 it into place only after validation, so the dashboard is never pointed at a
 half-written file.
 
-The **Update database** action fetches existing constituents from the latest
-stored trade date and backfills full history for newly added constituents.
-`--end` is exclusive and defaults to today, so current-day/in-progress bars are
-never imported. Downloads happen in a background thread; progress appears in the
-UI and detailed logs print in the terminal.
+The **Update database** action fetches only dates after the latest stored trade
+date and backfills full history for newly added constituents. If the most recent
+completed trading day is already stored, it reports **already up to date** and
+does not make a download request. `--end` is exclusive and defaults to today, so
+current-day/in-progress bars are never imported. Downloads happen in a
+background thread; progress appears in the UI and detailed logs print in the
+terminal.
 
 ### Tests
 
@@ -258,15 +260,16 @@ python ingestion/build_db.py --mode incremental \
 ```
 
 `--start` is inclusive; `--end` is exclusive and defaults to today, so the
-current day is never imported. Incremental mode deliberately starts at the
-latest stored trade date (not the day after) so adjusted-close revisions for
-that date are refreshed. Writes use `INSERT OR REPLACE` on the
-`(ticker, trade_date)` primary key, so re-fetching an existing row is idempotent
-and never creates duplicates. Logs distinguish fetched/upserted rows from net-new
-rows, so a no-op update reports `net new rows: 0` even though the latest row was
-refreshed. For incremental mode, constituents with no stored
-history are backfilled for the `--years` window (default 10); existing
-constituents fetch from the latest stored date. Use `--help` for all options.
+current day is never imported. Incremental mode starts the day after the latest
+stored date and is a no-op (with no download request) when there is no newer
+completed trading day. To deliberately refresh adjusted-close values for an
+already-stored date, pass an explicit `--start` for that date. Writes use
+`INSERT OR REPLACE` on the `(ticker, trade_date)` primary key, so an explicit
+refresh never creates duplicates. Logs distinguish fetched/upserted rows from
+net-new rows, so a no-op update reports `net new rows: 0`. For incremental mode,
+constituents with no stored history are backfilled for the `--years` window
+(default 10); existing constituents fetch from the day after the latest stored
+date. Use `--help` for all options.
 
 The dashboard builds the root `stocks.sqlite` by default. The CLI keeps the
 existing `ingestion/stocks.sqlite` default so unattended validation/promote
