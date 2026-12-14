@@ -4,17 +4,29 @@
 /* Constants                                                           */
 /* ------------------------------------------------------------------ */
 const PALETTE = [
-  "#2563eb",
-  "#dc2626",
-  "#059669",
-  "#d97706",
-  "#7c3aed",
-  "#db2777",
-  "#0891b2",
-  "#65a30d",
-  "#ea580c",
-  "#4f46e5",
+  "#5b9dff",
+  "#ff6b6b",
+  "#2dd4bf",
+  "#fbbf24",
+  "#a78bfa",
+  "#f472b6",
+  "#38bdf8",
+  "#a3e635",
+  "#fb923c",
+  "#818cf8",
 ];
+const LEGACY_COLOR_MAP = {
+  "#2563eb": "#5b9dff",
+  "#dc2626": "#ff6b6b",
+  "#059669": "#2dd4bf",
+  "#d97706": "#fbbf24",
+  "#7c3aed": "#a78bfa",
+  "#db2777": "#f472b6",
+  "#0891b2": "#38bdf8",
+  "#65a30d": "#a3e635",
+  "#ea580c": "#fb923c",
+  "#4f46e5": "#818cf8",
+};
 const MAX_COMPARE = 10;
 const DISPLAY_MODE = "growth_10k";
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -260,12 +272,21 @@ function escapeHtml(value) {
   );
 }
 
+function displayColor(color) {
+  if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)) return null;
+  const normalized = color.toLowerCase();
+  return LEGACY_COLOR_MAP[normalized] || normalized;
+}
+
 function colorOf(basket) {
-  if (basket && typeof basket.color === "string" && /^#[0-9a-f]{6}$/i.test(basket.color)) {
-    return basket.color;
-  }
+  const color = displayColor(basket?.color);
+  if (color) return color;
   const index = state.baskets.findIndex((item) => item.id === basket?.id);
   return PALETTE[(index < 0 ? 0 : index) % PALETTE.length];
+}
+
+function seriesColor(series) {
+  return displayColor(series?.color) || colorOf(series);
 }
 
 function strategyOptions() {
@@ -1248,7 +1269,7 @@ function renderMetricCards() {
     cards.push(`
       <article class="metric-card" style="--c:${colorOf({ ...series, color: series.color })}">
         <div class="metric-head">
-          <span class="series-dot" style="--c:${series.color}"></span>
+          <span class="series-dot" style="--c:${seriesColor(series)}"></span>
           <h3 title="${escapeHtml(series.name)}">${escapeHtml(series.name)}</h3>
           <span class="metric-badge" title="${escapeHtml(strategyTitle)}">${escapeHtml(
             strategyLabel
@@ -1352,7 +1373,7 @@ function renderLegend() {
             series.name
           )} · ${escapeHtml(strategyName(series.strategy))}"
         >
-          <span class="legend-dot" style="--c:${series.color}"></span>
+          <span class="legend-dot" style="--c:${seriesColor(series)}"></span>
           <span class="legend-name">${escapeHtml(series.name)}</span>
           <span class="legend-return">${fmtPct(series.metrics?.total_return_pct)}</span>
         </button>`;
@@ -1427,7 +1448,7 @@ function renderMetricsTable() {
       <tr>
         <td>
           <span class="name-cell">
-            <span class="series-dot" style="--c:${series.color}"></span>
+            <span class="series-dot" style="--c:${seriesColor(series)}"></span>
             <span>${escapeHtml(series.name)}</span>
           </span>
         </td>
@@ -1821,7 +1842,7 @@ function drawChart() {
     const line = svgEl("path", {
       d: path,
       class: "chart-series",
-      stroke: series.color,
+      stroke: seriesColor(series),
       fill: "none",
       "pointer-events": "none",
     });
@@ -1844,7 +1865,7 @@ function drawChart() {
     dom.chart.appendChild(
       svgEl("path", {
         d: areaPath,
-        fill: series.color,
+        fill: seriesColor(series),
         "fill-opacity": 0.16,
         class: "drawdown-area",
         "pointer-events": "none",
@@ -1868,7 +1889,7 @@ function drawChart() {
     dom.chart.appendChild(
       svgEl("path", {
         d: linePath,
-        stroke: series.color,
+        stroke: seriesColor(series),
         "stroke-width": 1.8,
         class: "drawdown-line",
         "pointer-events": "none",
@@ -1888,7 +1909,7 @@ function drawChart() {
       cx: xAt(index),
       cy: yDrawdown(drawdown * 100),
       r: 3.6,
-      fill: series.color,
+      fill: seriesColor(series),
       stroke: "#ffffff",
       "stroke-width": 1.5,
       class: "drawdown-max-marker",
@@ -2030,7 +2051,7 @@ function showHover(index) {
           : "";
       return `
         <div class="tt-row">
-          <span class="series-dot" style="--c:${series.color}"></span>
+          <span class="series-dot" style="--c:${seriesColor(series)}"></span>
           <span class="tt-name">
             <span class="tt-name-text">${escapeHtml(series.name)}</span>
             <span class="tt-strategy">${escapeHtml(
@@ -2075,7 +2096,7 @@ function showHover(index) {
           cx: x,
           cy: geometry.yValue(value),
           r: 4.2,
-          fill: series.color,
+          fill: seriesColor(series),
           class: "chart-hover-dot",
         })
       );
@@ -2087,7 +2108,7 @@ function showHover(index) {
           cx: x,
           cy: geometry.yDrawdown(drawdown * 100),
           r: 3.4,
-          fill: series.color,
+          fill: seriesColor(series),
           class: "chart-hover-dot",
         })
       );
@@ -2131,11 +2152,11 @@ function hideHover() {
 function heatmapColor(pct, scaleMax) {
   if (!Number.isFinite(pct)) return "transparent";
   const magnitude = Math.min(1, Math.abs(pct) / scaleMax);
-  if (magnitude < 1e-6) return "var(--surface-2)";
-  const alpha = (0.08 + magnitude * 0.52).toFixed(3);
+  if (magnitude < 1e-6) return "rgba(148, 163, 184, 0.08)";
+  const alpha = (0.14 + magnitude * 0.5).toFixed(3);
   return pct > 0
-    ? `rgba(22, 163, 74, ${alpha})`
-    : `rgba(220, 38, 38, ${alpha})`;
+    ? `rgba(45, 212, 191, ${alpha})`
+    : `rgba(251, 113, 133, ${alpha})`;
 }
 
 function renderHeatmap() {
@@ -2390,7 +2411,7 @@ function normalizeEditorTicker(item) {
 }
 
 function nextColor() {
-  const used = new Set(state.baskets.map((basket) => basket.color));
+  const used = new Set(state.baskets.map((basket) => colorOf(basket)));
   return PALETTE.find((color) => !used.has(color)) || PALETTE[state.baskets.length % PALETTE.length];
 }
 

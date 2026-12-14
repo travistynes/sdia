@@ -18,6 +18,9 @@ rebuilds.
 
 Basket Lab lets you:
 
+- Use a dark trading-platform interface with compact telemetry typography,
+  monospace/tabular numerics, high-contrast data surfaces, and consistent card,
+  border, and gridline treatment across all views.
 - Search/filter all dataset tickers by symbol, company, or GICS sector.
 - Create multiple named baskets with **equal** or **custom** weights (custom
   weights are normalized and displayed).

@@ -19,16 +19,16 @@ from app.returns import DEFAULT_REBALANCE, REBALANCE_MODES
 from app.strategies import DEFAULT_STRATEGY, STRATEGY_IDS
 
 PALETTE = [
-    "#2563eb",
-    "#dc2626",
-    "#059669",
-    "#d97706",
-    "#7c3aed",
-    "#db2777",
-    "#0891b2",
-    "#65a30d",
-    "#ea580c",
-    "#4f46e5",
+    "#5b9dff",
+    "#ff6b6b",
+    "#2dd4bf",
+    "#fbbf24",
+    "#a78bfa",
+    "#f472b6",
+    "#38bdf8",
+    "#a3e635",
+    "#fb923c",
+    "#818cf8",
 ]
 
 class BasketStoreError(RuntimeError):
