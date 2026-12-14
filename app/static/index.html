@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Build custom stock baskets from stocks.sqlite and compare adjusted-close cumulative returns."
+      content="Build custom stock baskets from stocks.sqlite and compare adjusted-close returns under pluggable investment strategies."
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261212h" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261213a" />
   </head>
   <body>
     <header class="app-header">
@@ -135,7 +135,7 @@
             <div class="panel-heading">
               <div>
                 <h2 id="metrics-heading">Summary metrics</h2>
-                <p class="subtle" id="metrics-note">Per-basket return, CAGR, and drawdown</p>
+                <p class="subtle" id="metrics-note">Per-basket strategy, return, CAGR, and drawdown</p>
               </div>
             </div>
             <div class="metric-grid" id="metric-cards"></div>
@@ -171,8 +171,9 @@
               (<code>adj_close</code>). Constituents enter when their first price becomes
               available and leave if their price history ends before the period ends;
               additions, exits, and periodic rebalances adjust holdings without changing
-              the index level. These are not official benchmark indices. Missing prices
-              are carried forward after entry.
+              the index level. Strategy signals use completed basket returns and are
+              applied from the next trading day. These are not official benchmark
+              indices. Missing prices are carried forward after entry.
             </p>
           </section>
 
@@ -188,6 +189,7 @@
                 <thead>
                   <tr>
                     <th scope="col">Basket</th>
+                    <th scope="col">Strategy</th>
                     <th scope="col">Constituents</th>
                     <th scope="col">Start</th>
                     <th scope="col">End</th>
@@ -202,12 +204,26 @@
                     <th scope="col" class="num">CAGR</th>
                     <th scope="col" class="num">Max drawdown</th>
                     <th scope="col" class="num">Days</th>
+                    <th
+                      scope="col"
+                      class="num"
+                      title="Strategy trades, including the initial allocation"
+                    >
+                      Trades
+                    </th>
+                    <th
+                      scope="col"
+                      class="num"
+                      title="Trading days with exposure and percentage of return intervals invested"
+                    >
+                      Days invested
+                    </th>
                     <th scope="col">Notes</th>
                   </tr>
                 </thead>
                 <tbody id="metrics-tbody">
                   <tr>
-                    <td colspan="10" class="table-empty">No comparison loaded yet.</td>
+                    <td colspan="13" class="table-empty">No comparison loaded yet.</td>
                   </tr>
                 </tbody>
               </table>
@@ -278,6 +294,14 @@
               </span>
             </label>
 
+            <label class="field strategy-field">
+              <span class="field-label">Investment strategy</span>
+              <select id="editor-strategy"></select>
+              <span class="field-hint" id="editor-strategy-hint">
+                Determines when capital is invested and when it is held in cash.
+              </span>
+            </label>
+
             <div class="search-block">
               <label class="field">
                 <span class="field-label">Add stocks</span>
@@ -337,6 +361,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261212h"></script>
+    <script src="/static/app.js?v=20261213a"></script>
   </body>
 </html>

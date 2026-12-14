@@ -25,6 +25,12 @@ from app.returns import (
     TickerSpec,
     compare_baskets,
 )
+from app.strategies import (
+    DEFAULT_STRATEGY,
+    StrategyError,
+    get_strategy,
+    strategy_catalog,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -48,6 +54,7 @@ class BasketPayload(BaseModel):
     name: str = ""
     weighting: Weighting = "equal"
     rebalance: Rebalance = "quarterly"
+    strategy: str = DEFAULT_STRATEGY
     color: str | None = None
     tickers: list[TickerInput] = Field(default_factory=list)
 
@@ -126,6 +133,13 @@ def _validated_name(name: str) -> str:
     return cleaned
 
 
+def _validated_strategy(strategy_id: str | None) -> str:
+    try:
+        return get_strategy(strategy_id).id
+    except StrategyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _spec_from_payload(
     payload: CompareBasket, index: int, fallback_color: str
 ) -> BasketSpec:
@@ -137,6 +151,7 @@ def _spec_from_payload(
         color=_safe_color(payload.color, fallback_color),
         weighting=payload.weighting,
         rebalance=payload.rebalance,
+        strategy=_validated_strategy(payload.strategy),
         tickers=tuple(
             TickerSpec(
                 ticker=item["ticker"],
@@ -184,7 +199,7 @@ def create_app(
         version="1.0.0",
         description=(
             "Custom index baskets from stocks.sqlite with adjusted-close "
-            "cumulative return comparisons."
+            "cumulative return comparisons and pluggable investment strategies."
         ),
     )
     app.state.db = initial_db
@@ -303,6 +318,8 @@ def create_app(
             "database": database.path.name,
             "modes": [{"id": key, "label": label} for key, label in MODE_LABELS.items()],
             "weighting_modes": ["equal", "custom"],
+            "strategies": strategy_catalog(),
+            "default_strategy": DEFAULT_STRATEGY,
             "disclaimer": DISCLAIMER,
         }
 
@@ -343,12 +360,14 @@ def create_app(
         known = set(database.ticker_lookup())
         tickers = _normalized_tickers(payload, known_tickers=known)
         color = _safe_color(payload.color, "") if payload.color else None
+        strategy = _validated_strategy(payload.strategy)
         return store.create(
             name=name,
             weighting=payload.weighting,
             tickers=tickers,
             color=color or None,
             rebalance=payload.rebalance,
+            strategy=strategy,
         )
 
     @app.put("/api/baskets/{basket_id}")
@@ -360,6 +379,7 @@ def create_app(
         known = set(database.ticker_lookup())
         tickers = _normalized_tickers(payload, known_tickers=known)
         color = _safe_color(payload.color, "") if payload.color else None
+        strategy = _validated_strategy(payload.strategy)
         return store.update(
             basket_id=basket_id,
             name=name,
@@ -367,6 +387,7 @@ def create_app(
             tickers=tickers,
             color=color or None,
             rebalance=payload.rebalance,
+            strategy=strategy,
         )
 
     @app.delete("/api/baskets/{basket_id}", status_code=204)

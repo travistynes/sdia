@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from app.returns import DEFAULT_REBALANCE, REBALANCE_MODES
+from app.strategies import DEFAULT_STRATEGY, STRATEGY_IDS
 
 PALETTE = [
     "#2563eb",
@@ -71,6 +72,8 @@ class BasketStore:
                 continue
             if basket.get("rebalance") not in REBALANCE_MODES:
                 basket["rebalance"] = DEFAULT_REBALANCE
+            if basket.get("strategy") not in STRATEGY_IDS:
+                basket["strategy"] = DEFAULT_STRATEGY
         return raw
 
     def _write_locked(self, state: dict[str, Any]) -> None:
@@ -128,6 +131,7 @@ class BasketStore:
         tickers: list[dict[str, Any]],
         color: str | None = None,
         rebalance: str = DEFAULT_REBALANCE,
+        strategy: str = DEFAULT_STRATEGY,
     ) -> dict[str, Any]:
         with self._lock:
             state = self._read_locked()
@@ -138,6 +142,7 @@ class BasketStore:
                 "color": color or self._next_color(baskets),
                 "weighting": weighting,
                 "rebalance": rebalance,
+                "strategy": strategy,
                 "tickers": tickers,
                 "created_at": _now(),
                 "updated_at": _now(),
@@ -154,6 +159,7 @@ class BasketStore:
         tickers: list[dict[str, Any]],
         color: str | None = None,
         rebalance: str = DEFAULT_REBALANCE,
+        strategy: str = DEFAULT_STRATEGY,
     ) -> dict[str, Any]:
         with self._lock:
             state = self._read_locked()
@@ -162,6 +168,7 @@ class BasketStore:
                     basket["name"] = name
                     basket["weighting"] = weighting
                     basket["rebalance"] = rebalance
+                    basket["strategy"] = strategy
                     basket["tickers"] = tickers
                     if color:
                         basket["color"] = color
@@ -200,6 +207,7 @@ class BasketStore:
                 "color": self._next_color(state["baskets"]),
                 "weighting": source["weighting"],
                 "rebalance": source.get("rebalance", DEFAULT_REBALANCE),
+                "strategy": source.get("strategy", DEFAULT_STRATEGY),
                 "tickers": [dict(ticker) for ticker in source["tickers"]],
                 "created_at": _now(),
                 "updated_at": _now(),
@@ -273,6 +281,7 @@ def seed_sample_baskets(
                 ],
                 color=PALETTE[index % len(PALETTE)],
                 rebalance=DEFAULT_REBALANCE,
+                strategy=DEFAULT_STRATEGY,
             )
         )
     return created

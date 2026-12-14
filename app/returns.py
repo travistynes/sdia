@@ -20,6 +20,14 @@ Conventions
 * Equal weight means equal weight across currently active constituents. Custom
   weights are normalized across currently active constituents, so a late
   constituent's weight is temporarily redistributed until it enters.
+* A strategy (``app.strategies``) chooses how much of the portfolio is exposed to
+  the basket after each close. The basket series itself is calculated first as if
+  fully invested; the strategy only multiplies that series' daily returns by the
+  exposure that was in force going into each interval. Signals therefore use only
+  completed information and are applied from the next interval.
+* Portfolio accounting is frictionless: no transaction costs, commissions,
+  taxes, slippage, or cash interest, and fractional shares are permitted. All of
+  this is centralized in :func:`_apply_strategy` so it can be extended later.
 * Output values are either percentage return (starts at 0%), growth of
   $10,000, or a base-100 index. All are dataset-derived, not official indices.
 """
@@ -27,12 +35,22 @@ Conventions
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+
+from app.strategies import (
+    DEFAULT_STRATEGY,
+    BasketMarketData,
+    InvestmentStrategy,
+    StrategyError,
+    StrategyState,
+    coerce_exposure,
+    get_strategy,
+)
 
 WEIGHTING_MODES = ("equal", "custom")
 REBALANCE_MODES = ("none", "monthly", "quarterly", "annual")
@@ -50,7 +68,9 @@ MODE_LABELS = {
 }
 DISCLAIMER = (
     "Dataset-derived basket returns computed from split/dividend-adjusted "
-    "closes (adj_close) in stocks.sqlite. These are not official benchmark indices."
+    "closes (adj_close) in stocks.sqlite. Strategy exposure is applied with no "
+    "transaction costs, taxes, slippage, or cash interest. These are not official "
+    "benchmark indices."
 )
 
 
@@ -73,6 +93,7 @@ class BasketSpec:
     weighting: str
     tickers: Sequence[TickerSpec]
     rebalance: str = DEFAULT_REBALANCE
+    strategy: str = DEFAULT_STRATEGY
 
 
 @dataclass
@@ -82,9 +103,17 @@ class BasketResult:
     color: str
     weighting: str
     rebalance: str
+    strategy: str
+    strategy_name: str
     dates: list[date]
     index_values: np.ndarray
+    basket_index_values: np.ndarray
     display_values: np.ndarray
+    exposures: np.ndarray
+    cash_values: np.ndarray
+    invested_values: np.ndarray
+    daily_returns: np.ndarray
+    trades: list[dict[str, Any]]
     metrics: dict[str, Any]
     warnings: list[str]
     constituents: list[dict[str, Any]]
@@ -143,6 +172,174 @@ def _validate_mode(mode: str) -> None:
         raise ComputationError(
             f"Unknown display mode {mode!r}. Choose one of: {', '.join(MODE_LABELS)}."
         )
+
+
+def _resolve_strategy(strategy_id: str | None) -> InvestmentStrategy:
+    try:
+        return get_strategy(strategy_id)
+    except StrategyError as exc:
+        raise ComputationError(str(exc)) from exc
+
+
+def _validate_exposure(strategy: InvestmentStrategy, value: Any) -> float:
+    try:
+        return coerce_exposure(strategy, value)
+    except StrategyError as exc:
+        raise ComputationError(str(exc)) from exc
+
+
+@dataclass
+class _StrategyRun:
+    """Portfolio accounting produced by applying a strategy to a basket."""
+
+    strategy_id: str
+    strategy_name: str
+    index_values: np.ndarray
+    exposures: np.ndarray
+    cash_values: np.ndarray
+    invested_values: np.ndarray
+    daily_returns: np.ndarray
+    trades: list[dict[str, Any]]
+    days_invested: int
+    pct_time_invested: float
+    average_exposure: float
+    current_exposure: float
+    final_cash_value: float
+    final_invested_value: float
+
+
+def _apply_strategy(
+    basket_values: np.ndarray,
+    dates: Sequence[date],
+    strategy_id: str,
+) -> _StrategyRun:
+    """Apply a strategy's exposure decisions to a fully-invested basket series.
+
+    ``basket_values`` is the strategy-independent index: what $1 would have
+    become if the basket were held continuously according to its own weighting
+    and rebalance rules. The strategy therefore only controls the fraction of
+    the portfolio exposed to that series.
+
+    Signals are evaluated at a close and earn the next interval's basket return.
+    The first date is the initial allocation: the first return can only be
+    earned from the first date to the second.
+    """
+    strategy = _resolve_strategy(strategy_id)
+    if len(basket_values) != len(dates):
+        raise ComputationError("Basket values and dates must have the same length.")
+    n = len(basket_values)
+
+    basket_returns = np.zeros(n, dtype="float64")
+    basket_returns[1:] = basket_values[1:] / basket_values[:-1] - 1.0
+    market_data = BasketMarketData(
+        dates=tuple(dates),
+        basket_values=tuple(float(value) for value in basket_values),
+        basket_returns=tuple(float(value) for value in basket_returns),
+    )
+
+    exposures = np.empty(n, dtype="float64")
+    index_values = np.empty(n, dtype="float64")
+    index_values[0] = 1.0
+    initial_exposure = _validate_exposure(strategy, strategy.initial_exposure())
+    exposures[0] = initial_exposure
+
+    trades: list[dict[str, Any]] = []
+    if initial_exposure > 0.0:
+        trades.append(
+            {
+                "date": dates[0].isoformat(),
+                "action": "buy",
+                "from_exposure": 0.0,
+                "to_exposure": _round(initial_exposure),
+                "portfolio_value": 10_000.0,
+                "trade_value": _round(initial_exposure * 10_000.0, 2),
+                "trigger_return_pct": None,
+                "reason": "initial allocation",
+            }
+        )
+
+    state = StrategyState(
+        exposure=initial_exposure,
+        portfolio_value=1.0,
+        last_date=dates[0],
+    )
+    # Execution model: frictionless (no costs, taxes, slippage, or cash
+    # interest) and fractional. Extend this block if those assumptions become
+    # configurable.
+    for position in range(1, n):
+        previous_exposure = float(exposures[position - 1])
+        interval_return = float(basket_returns[position])
+        index_values[position] = index_values[position - 1] * (
+            1.0 + previous_exposure * interval_return
+        )
+        if not np.isfinite(index_values[position]) or index_values[position] <= 0:
+            raise ComputationError("Strategy exposure produced an invalid portfolio value.")
+
+        state.exposure = previous_exposure
+        state.portfolio_value = float(index_values[position])
+        state.last_date = dates[position]
+        new_exposure = _validate_exposure(
+            strategy,
+            strategy.calculate_exposure(
+                market_data.as_of(dates[position]), dates[position], state
+            ),
+        )
+        exposures[position] = new_exposure
+
+        if abs(new_exposure - previous_exposure) > 1e-12:
+            portfolio_value = float(index_values[position]) * 10_000.0
+            trades.append(
+                {
+                    "date": dates[position].isoformat(),
+                    "action": "buy" if new_exposure > previous_exposure else "sell",
+                    "from_exposure": _round(previous_exposure),
+                    "to_exposure": _round(new_exposure),
+                    "portfolio_value": _round(portfolio_value, 2),
+                    "trade_value": _round(
+                        abs(new_exposure - previous_exposure) * portfolio_value, 2
+                    ),
+                    "trigger_return_pct": _round(interval_return * 100.0),
+                    "reason": "strategy signal",
+                }
+            )
+        state.exposure = new_exposure
+
+    # A strategy that stays at 100% (notably buy-and-hold) should reproduce the
+    # basket series exactly rather than accumulating floating-point drift.
+    if bool(np.all(exposures == 1.0)):
+        index_values = basket_values.astype("float64", copy=True)
+
+    daily_returns = np.zeros(n, dtype="float64")
+    daily_returns[1:] = index_values[1:] / index_values[:-1] - 1.0
+    cash_values = index_values * (1.0 - exposures)
+    invested_values = index_values * exposures
+
+    invested_intervals = exposures[:-1]
+    days_invested = int(np.count_nonzero(invested_intervals > 1e-12))
+    interval_count = max(0, n - 1)
+    pct_time_invested = (
+        days_invested / interval_count * 100.0 if interval_count else 0.0
+    )
+    average_exposure = (
+        float(np.mean(invested_intervals)) if interval_count else 0.0
+    )
+
+    return _StrategyRun(
+        strategy_id=strategy.id,
+        strategy_name=strategy.name,
+        index_values=index_values,
+        exposures=exposures,
+        cash_values=cash_values,
+        invested_values=invested_values,
+        daily_returns=daily_returns,
+        trades=trades,
+        days_invested=days_invested,
+        pct_time_invested=_round(pct_time_invested, 4),
+        average_exposure=_round(average_exposure, 6),
+        current_exposure=_round(float(exposures[-1])),
+        final_cash_value=_round(float(cash_values[-1]) * 10_000.0, 2),
+        final_invested_value=_round(float(invested_values[-1]) * 10_000.0, 2),
+    )
 
 
 # ----------------------------------------------------------------------
@@ -243,6 +440,7 @@ def compute_basket(
     if spec.weighting not in WEIGHTING_MODES:
         raise ComputationError(f"Unknown weighting mode: {spec.weighting!r}.")
     _validate_rebalance(spec.rebalance)
+    _resolve_strategy(spec.strategy)
     start_date = _coerce_date(start)
     end_date = _coerce_date(end)
     if start_date > end_date:
@@ -530,6 +728,9 @@ def compute_basket(
     index_values = index_values / index_values[0]
 
     dates = [timestamp.date() for timestamp in union]
+    basket_values = index_values
+    strategy_run = _apply_strategy(basket_values, dates, spec.strategy)
+    index_values = strategy_run.index_values
     active_at_end = [ticker for ticker in participant_tickers if ticker in active_tickers]
     active_at_end_set = set(active_at_end)
 
@@ -565,6 +766,13 @@ def compute_basket(
     if len(participant_tickers) == 1:
         warnings.append(
             "Single-stock basket: returns reflect one stock, not a diversified basket."
+        )
+
+    if strategy_run.strategy_id != DEFAULT_STRATEGY:
+        warnings.append(
+            f"Strategy: {strategy_run.strategy_name}. Exposure is decided from each "
+            "completed basket return and applied from the next trading day; the first "
+            "date is the initial allocation and does not have a prior close in the window."
         )
 
     # Final target weights are computed only across holdings still active at the
@@ -610,6 +818,7 @@ def compute_basket(
         )
 
     total_return = index_values[-1] / index_values[0] - 1.0
+    basket_total_return = basket_values[-1] / basket_values[0] - 1.0
     calendar_days = (dates[-1] - dates[0]).days
     cagr: float | None = None
     if calendar_days > 0:
@@ -632,6 +841,29 @@ def compute_basket(
         "trading_days": len(dates),
         "calendar_days": calendar_days,
         "final_growth_of_10000": _round(index_values[-1] * 10_000.0, 2),
+        "strategy_id": strategy_run.strategy_id,
+        "strategy_name": strategy_run.strategy_name,
+        "starting_value": 10_000.0,
+        "ending_value": _round(index_values[-1] * 10_000.0, 2),
+        "basket_total_return_pct": _round(basket_total_return * 100.0),
+        "trade_count": len(strategy_run.trades),
+        "strategy_trade_count": max(
+            0,
+            len(strategy_run.trades)
+            - (
+                1
+                if strategy_run.trades
+                and strategy_run.trades[0]["reason"] == "initial allocation"
+                else 0
+            ),
+        ),
+        "days_invested": strategy_run.days_invested,
+        "pct_time_invested": strategy_run.pct_time_invested,
+        "cash_days": max(0, len(dates) - 1 - strategy_run.days_invested),
+        "average_exposure_pct": _round(strategy_run.average_exposure * 100.0, 4),
+        "current_exposure_pct": _round(strategy_run.current_exposure * 100.0, 4),
+        "final_cash_value": strategy_run.final_cash_value,
+        "final_invested_value": strategy_run.final_invested_value,
     }
 
     excluded_by_user = sum(1 for t in requested if t.excluded)
@@ -641,6 +873,8 @@ def compute_basket(
         "mode": spec.weighting,
         "rebalance": spec.rebalance,
         "rebalance_label": REBALANCE_LABELS[spec.rebalance],
+        "strategy": strategy_run.strategy_id,
+        "strategy_name": strategy_run.strategy_name,
         "raw_total": _round(raw_total),
         "normalized_total": 1.0,
         "included_count": len(participant_tickers),
@@ -667,9 +901,17 @@ def compute_basket(
         color=spec.color,
         weighting=spec.weighting,
         rebalance=spec.rebalance,
+        strategy=strategy_run.strategy_id,
+        strategy_name=strategy_run.strategy_name,
         dates=dates,
         index_values=index_values,
+        basket_index_values=basket_values,
         display_values=_display_values(index_values, mode),
+        exposures=strategy_run.exposures,
+        cash_values=strategy_run.cash_values,
+        invested_values=strategy_run.invested_values,
+        daily_returns=strategy_run.daily_returns,
+        trades=strategy_run.trades,
         metrics=metrics,
         warnings=_dedupe(warnings),
         constituents=constituents,
@@ -737,7 +979,27 @@ def compare_baskets(
 
     results: list[BasketResult] = []
     errors: list[dict[str, str]] = []
+    used_ids: set[str] = set()
     for spec in specs:
+        # The same basket can be compared under several strategies. Keep each
+        # series independently addressable in the UI even when the caller sends
+        # the same basket id more than once.
+        if spec.id in used_ids:
+            candidate = f"{spec.id}::{spec.strategy}"
+            counter = 2
+            while candidate in used_ids:
+                candidate = f"{spec.id}::{spec.strategy}-{counter}"
+                counter += 1
+            try:
+                strategy_suffix = get_strategy(spec.strategy).short_name
+            except StrategyError:
+                strategy_suffix = str(spec.strategy)
+            spec = replace(
+                spec,
+                id=candidate,
+                name=f"{spec.name} · {strategy_suffix}"[:80],
+            )
+        used_ids.add(spec.id)
         try:
             results.append(
                 compute_basket(frame, spec, effective_start, effective_end, names, mode)
@@ -756,6 +1018,13 @@ def compare_baskets(
         aligned: list[float | None] = [None] * len(all_dates)
         for day, value in zip(result.dates, result.display_values):
             aligned[date_positions[day]] = _round(value)
+
+        def aligned_values(values: Iterable[float], digits: int = 6) -> list[float | None]:
+            output: list[float | None] = [None] * len(all_dates)
+            for day, value in zip(result.dates, values):
+                output[date_positions[day]] = _round(value, digits)
+            return output
+
         series.append(
             {
                 "id": result.id,
@@ -763,7 +1032,21 @@ def compare_baskets(
                 "color": result.color,
                 "weighting": result.weighting,
                 "rebalance": result.rebalance,
+                "strategy": result.strategy,
+                "strategy_name": result.strategy_name,
                 "values": aligned,
+                "exposures": aligned_values(result.exposures),
+                "portfolio_values": aligned_values(
+                    (float(value) * 10_000.0 for value in result.index_values), 2
+                ),
+                "cash_values": aligned_values(
+                    (float(value) * 10_000.0 for value in result.cash_values), 2
+                ),
+                "invested_values": aligned_values(
+                    (float(value) * 10_000.0 for value in result.invested_values), 2
+                ),
+                "daily_returns": aligned_values(result.daily_returns),
+                "trades": result.trades,
                 "metrics": result.metrics,
                 "warnings": result.warnings,
                 "constituents": result.constituents,
@@ -791,4 +1074,3 @@ def compare_baskets(
         "errors": errors,
         "disclaimer": DISCLAIMER,
     }
-

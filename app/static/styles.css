@@ -658,11 +658,12 @@ button:focus-visible {
 
 .basket-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   color: var(--muted);
   font-size: 11px;
-  white-space: nowrap;
+  line-height: 1.35;
 }
 
 .basket-color {
@@ -672,6 +673,12 @@ button:focus-visible {
   height: 8px;
   border-radius: 999px;
   background: var(--c, var(--accent));
+}
+
+.basket-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .basket-actions {
@@ -1172,6 +1179,12 @@ button:focus-visible {
   white-space: nowrap;
 }
 
+.tt-strategy {
+  color: #64748b;
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
 .tt-value {
   color: #fff;
   font-size: 11.5px;
@@ -1187,6 +1200,14 @@ button:focus-visible {
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
+}
+
+.tt-state.is-invested {
+  color: #86efac;
+}
+
+.tt-state.is-cash {
+  color: #fcd34d;
 }
 
 .disclaimer {
@@ -1210,7 +1231,7 @@ button:focus-visible {
 
 .metrics-table {
   width: 100%;
-  min-width: 1000px;
+  min-width: 1180px;
   border-collapse: collapse;
   font-size: 12.5px;
 }
@@ -1266,6 +1287,20 @@ button:focus-visible {
 .metrics-table .name-cell span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.strategy-cell {
+  display: inline-block;
+  max-width: 150px;
+  overflow: hidden;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .note-count {
@@ -1385,6 +1420,10 @@ button:focus-visible {
 }
 
 .rebalance-field {
+  margin-top: 14px;
+}
+
+.strategy-field {
   margin-top: 14px;
 }
 

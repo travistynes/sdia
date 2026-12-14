@@ -18,6 +18,21 @@ const PALETTE = [
 const MAX_COMPARE = 10;
 const DISPLAY_MODE = "growth_10k";
 const SVG_NS = "http://www.w3.org/2000/svg";
+const DEFAULT_STRATEGY = "buy_and_hold";
+const FALLBACK_STRATEGIES = [
+  {
+    id: "buy_and_hold",
+    name: "Buy and Hold",
+    short_name: "Buy & Hold",
+    description: "Stay fully invested for the whole window.",
+  },
+  {
+    id: "daily_momentum",
+    name: "Daily Momentum (Long/Cash)",
+    short_name: "Daily Momentum",
+    description: "Hold the basket after an up day and cash after a down day.",
+  },
+];
 const REBALANCE_LABELS = {
   none: "No periodic rebalance",
   monthly: "Monthly rebalance",
@@ -70,6 +85,8 @@ const dom = {
   editorClose: $("#editor-close"),
   editorName: $("#editor-name"),
   editorRebalance: $("#editor-rebalance"),
+  editorStrategy: $("#editor-strategy"),
+  editorStrategyHint: $("#editor-strategy-hint"),
   editorError: $("#editor-error"),
   editorDelete: $("#editor-delete"),
   editorCancel: $("#editor-cancel"),
@@ -95,6 +112,7 @@ const state = {
   meta: null,
   tickers: [],
   sectors: [],
+  strategies: [],
   baskets: [],
   activeIds: new Set(),
   hiddenIds: new Set(),
@@ -226,6 +244,32 @@ function colorOf(basket) {
   }
   const index = state.baskets.findIndex((item) => item.id === basket?.id);
   return PALETTE[(index < 0 ? 0 : index) % PALETTE.length];
+}
+
+function strategyOptions() {
+  const strategies =
+    Array.isArray(state.strategies) && state.strategies.length
+      ? state.strategies
+      : FALLBACK_STRATEGIES;
+  return strategies.filter((strategy) => strategy && strategy.id);
+}
+
+function strategyById(id) {
+  return (
+    strategyOptions().find((strategy) => strategy.id === id) ||
+    strategyOptions().find((strategy) => strategy.id === DEFAULT_STRATEGY) ||
+    FALLBACK_STRATEGIES[0]
+  );
+}
+
+function strategyShortName(id) {
+  const strategy = strategyById(id);
+  return strategy.short_name || strategy.name || id || "Buy & Hold";
+}
+
+function strategyName(id) {
+  const strategy = strategyById(id);
+  return strategy.name || strategy.short_name || id || "Buy and Hold";
 }
 
 /* ------------------------------------------------------------------ */
@@ -392,6 +436,7 @@ function showDatabaseUnavailable(status) {
   state.meta = null;
   state.tickers = [];
   state.sectors = [];
+  state.strategies = [];
   state.baskets = [];
   state.activeIds.clear();
   state.result = null;
@@ -433,6 +478,7 @@ async function loadMarketData({ preserve = false } = {}) {
   ]);
   state.meta = meta;
   state.tickers = meta.tickers || [];
+  state.strategies = meta.strategies || FALLBACK_STRATEGIES;
   state.sectors = [...new Set(state.tickers.map((ticker) => ticker.sector))]
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
@@ -731,6 +777,11 @@ function bindEvents() {
   dom.editorRebalance.addEventListener("change", () => {
     if (state.editor) state.editor.rebalance = dom.editorRebalance.value;
   });
+  dom.editorStrategy.addEventListener("change", () => {
+    if (!state.editor) return;
+    state.editor.strategy = dom.editorStrategy.value;
+    updateStrategyHint();
+  });
 
   $$('input[name="weighting"]').forEach((input) => {
     input.addEventListener("change", () => {
@@ -886,6 +937,7 @@ async function refresh() {
       color: colorOf(basket),
       weighting: basket.weighting,
       rebalance: basket.rebalance || "quarterly",
+      strategy: basket.strategy || DEFAULT_STRATEGY,
       tickers: basket.tickers,
     })),
   };
@@ -1002,6 +1054,7 @@ function renderBasketList() {
       const active = state.activeIds.has(basket.id);
       const included = basket.tickers.filter((ticker) => !ticker.excluded).length;
       const weighting = basket.weighting === "custom" ? "Custom weights" : "Equal weight";
+      const strategy = strategyShortName(basket.strategy);
       return `
         <div class="basket-item ${active ? "is-active" : ""}" data-basket-id="${escapeHtml(
           basket.id
@@ -1018,7 +1071,11 @@ function renderBasketList() {
             <span class="basket-name">${escapeHtml(basket.name)}</span>
             <span class="basket-meta">
               <span class="basket-color" style="--c:${colorOf(basket)}"></span>
-              ${included} stock${included === 1 ? "" : "s"} · ${weighting}
+              <span class="basket-meta-text">
+                ${included} stock${included === 1 ? "" : "s"} · ${weighting} · ${escapeHtml(
+                  strategy
+                )}
+              </span>
             </span>
           </button>
           <div class="basket-actions">
@@ -1136,7 +1193,7 @@ function renderMetricCards() {
         ? "Select one or more baskets to compare their returns."
         : "Choose a valid date range to calculate returns."
     }</div>`;
-    dom.metricsNote.textContent = "Per-basket return, CAGR, and drawdown";
+    dom.metricsNote.textContent = "Per-basket strategy, return, CAGR, and drawdown";
     return;
   }
 
@@ -1155,15 +1212,18 @@ function renderMetricCards() {
       summary.rebalance_label ||
       REBALANCE_LABELS[series.rebalance] ||
       REBALANCE_LABELS.quarterly;
-    const weighting = series.weighting === "custom" ? "Custom" : "Equal";
     const weightingLabel =
       series.weighting === "custom" ? "Custom weights" : "Equal weight";
+    const strategyLabel = strategyShortName(series.strategy);
+    const strategyTitle = strategyName(series.strategy);
     cards.push(`
       <article class="metric-card" style="--c:${colorOf({ ...series, color: series.color })}">
         <div class="metric-head">
           <span class="series-dot" style="--c:${series.color}"></span>
           <h3 title="${escapeHtml(series.name)}">${escapeHtml(series.name)}</h3>
-          <span class="metric-badge" title="${weightingLabel}">${weighting}</span>
+          <span class="metric-badge" title="${escapeHtml(strategyTitle)}">${escapeHtml(
+            strategyLabel
+          )}</span>
         </div>
         <div class="metric-total ${totalClass}">${fmtPct(metrics.total_return_pct)}</div>
         <p class="metric-period">${formatDate(metrics.start_date)} → ${formatDate(
@@ -1191,13 +1251,25 @@ function renderMetricCards() {
             <dt>Trading days</dt>
             <dd>${nf.format(metrics.trading_days ?? 0)}</dd>
           </div>
+          <div>
+            <dt>Trades</dt>
+            <dd title="Includes the initial allocation; ${nf.format(
+              metrics.strategy_trade_count ?? 0
+            )} trade(s) after it">${nf.format(metrics.trade_count ?? 0)}</dd>
+          </div>
+          <div>
+            <dt>Time invested</dt>
+            <dd title="${nf.format(metrics.days_invested ?? 0)} of ${nf.format(
+              Math.max(0, (metrics.trading_days ?? 0) - 1)
+            )} return intervals">${Number(metrics.pct_time_invested ?? 0).toFixed(1)}%</dd>
+          </div>
         </dl>
         <p class="metric-foot">
           ${used} of ${requested} constituent${requested === 1 ? "" : "s"} used${
             added ? ` · ${added} added over time` : ""
           }${exited ? ` · ${exited} left over time` : ""}${
             excluded ? ` · ${excluded} excluded` : ""
-          } · ${rebalance}
+          } · ${weightingLabel} · ${rebalance}
         </p>
         ${warningBlock}
       </article>`);
@@ -1247,7 +1319,9 @@ function renderLegend() {
           class="legend-item ${hidden ? "is-hidden" : ""}"
           data-series-id="${escapeHtml(series.id)}"
           aria-pressed="${hidden ? "false" : "true"}"
-          title="${hidden ? "Show" : "Hide"} ${escapeHtml(series.name)}"
+          title="${hidden ? "Show" : "Hide"} ${escapeHtml(
+            series.name
+          )} · ${escapeHtml(strategyName(series.strategy))}"
         >
           <span class="legend-dot" style="--c:${series.color}"></span>
           <span class="legend-name">${escapeHtml(series.name)}</span>
@@ -1273,7 +1347,7 @@ function onLegendClick(event) {
 function renderMetricsTable() {
   const result = state.result;
   if (!result) {
-    dom.metricsBody.innerHTML = `<tr><td colspan="10" class="table-empty">${
+    dom.metricsBody.innerHTML = `<tr><td colspan="13" class="table-empty">${
       state.activeIds.size === 0
         ? "Select baskets to see their metrics."
         : "No metrics available for the current selection."
@@ -1299,6 +1373,11 @@ function renderMetricsTable() {
             <span>${escapeHtml(series.name)}</span>
           </span>
         </td>
+        <td>
+          <span class="strategy-cell" title="${escapeHtml(
+            strategyName(series.strategy)
+          )}">${escapeHtml(strategyShortName(series.strategy))}</span>
+        </td>
         <td>${summary.included_count ?? 0} / ${summary.requested_count ?? 0}</td>
         <td>${formatDate(metrics.start_date)}</td>
         <td>${formatDate(metrics.end_date)}</td>
@@ -1312,6 +1391,14 @@ function renderMetricsTable() {
         }</td>
         <td class="num neg">${fmtPct(metrics.max_drawdown_pct)}</td>
         <td class="num">${nf.format(metrics.trading_days ?? 0)}</td>
+        <td class="num" title="Includes the initial allocation">${nf.format(
+          metrics.trade_count ?? 0
+        )}</td>
+        <td class="num" title="${nf.format(metrics.days_invested ?? 0)} of ${nf.format(
+          Math.max(0, (metrics.trading_days ?? 0) - 1)
+        )} return intervals">${nf.format(metrics.days_invested ?? 0)} (${Number(
+          metrics.pct_time_invested ?? 0
+        ).toFixed(1)}%)</td>
         <td>${notes}</td>
       </tr>`;
   });
@@ -1320,13 +1407,13 @@ function renderMetricsTable() {
     rows.push(`
       <tr>
         <td><span class="name-cell"><span>${escapeHtml(error.name)}</span></span></td>
-        <td colspan="9" class="table-error">${escapeHtml(error.message)}</td>
+        <td colspan="12" class="table-error">${escapeHtml(error.message)}</td>
       </tr>`);
   });
 
   dom.metricsBody.innerHTML = rows.length
     ? rows.join("")
-    : `<tr><td colspan="10" class="table-empty">No metrics available for this range.</td></tr>`;
+    : `<tr><td colspan="13" class="table-empty">No metrics available for this range.</td></tr>`;
 }
 
 function updateChartSubtitle() {
@@ -1679,14 +1766,35 @@ function showHover(index) {
       const value = series.values[index];
       if (value == null || !Number.isFinite(value)) return "";
       const ret = displayReturn(value, geometry.mode);
-      const secondary =
-        ret == null || geometry.mode === "pct"
+      const exposure = series.exposures?.[index];
+      const exposureLabel =
+        exposure == null
           ? ""
-          : `<div class="tt-return">${fmtPct(ret)}</div>`;
+          : exposure >= 0.999
+            ? "Next: Invested"
+            : exposure <= 0.001
+              ? "Next: Cash"
+              : `Next: ${(exposure * 100).toFixed(0)}% invested`;
+      const secondaryParts = [];
+      if (exposureLabel) {
+        secondaryParts.push(
+          `<span class="tt-state ${
+            exposure >= 0.999 ? "is-invested" : exposure <= 0.001 ? "is-cash" : ""
+          }">${exposureLabel}</span>`
+        );
+      }
+      if (ret != null && geometry.mode !== "pct") {
+        secondaryParts.push(fmtPct(ret));
+      }
+      const secondary = secondaryParts.length
+        ? `<div class="tt-return">${secondaryParts.join(" · ")}</div>`
+        : "";
       return `
         <div class="tt-row">
           <span class="series-dot" style="--c:${series.color}"></span>
-          <span class="tt-name">${escapeHtml(series.name)}</span>
+          <span class="tt-name">${escapeHtml(series.name)} <span class="tt-strategy">${escapeHtml(
+            strategyShortName(series.strategy)
+          )}</span></span>
           <div class="tt-value">${fmtDisplayValue(value, geometry.mode)}${secondary}</div>
         </div>`;
     })
@@ -1774,7 +1882,10 @@ function downloadCsv() {
   }
   const header = [
     "Date",
-    ...result.series.map((series) => `${series.name} (${result.mode_label})`),
+    ...result.series.map(
+      (series) =>
+        `${series.name} - ${strategyShortName(series.strategy)} (${result.mode_label})`
+    ),
   ];
   const lines = [header.map(csvEscape).join(",")];
   result.dates.forEach((date, index) => {
@@ -1820,6 +1931,28 @@ function nextColor() {
   return PALETTE.find((color) => !used.has(color)) || PALETTE[state.baskets.length % PALETTE.length];
 }
 
+function renderStrategyOptions() {
+  if (!state.editor) return;
+  const selected = strategyById(state.editor.strategy).id;
+  dom.editorStrategy.innerHTML = strategyOptions()
+    .map(
+      (strategy) =>
+        `<option value="${escapeHtml(strategy.id)}">${escapeHtml(
+          strategy.name
+        )}</option>`
+    )
+    .join("");
+  dom.editorStrategy.value = selected;
+  state.editor.strategy = selected;
+  updateStrategyHint();
+}
+
+function updateStrategyHint() {
+  if (!state.editor) return;
+  const strategy = strategyById(state.editor.strategy);
+  dom.editorStrategyHint.textContent = strategy.description || "";
+}
+
 function openEditor(basketId) {
   if (!state.meta) {
     toast("The dataset is not available yet.", true);
@@ -1831,6 +1964,7 @@ function openEditor(basketId) {
     name: basket?.name || "",
     weighting: basket?.weighting || "equal",
     rebalance: basket?.rebalance || "quarterly",
+    strategy: basket?.strategy || DEFAULT_STRATEGY,
     color: basket ? colorOf(basket) : nextColor(),
     tickers: basket ? basket.tickers.map(normalizeEditorTicker) : [],
     search: "",
@@ -1842,6 +1976,7 @@ function openEditor(basketId) {
   dom.editorName.value = state.editor.name;
   dom.editorName.placeholder = "e.g. Quality compounders";
   dom.editorRebalance.value = state.editor.rebalance;
+  renderStrategyOptions();
   dom.search.value = "";
   dom.sector.value = "";
   $$('input[name="weighting"]').forEach((input) => {
@@ -2226,6 +2361,7 @@ async function saveEditor(event) {
     name,
     weighting: state.editor.weighting,
     rebalance: state.editor.rebalance || "quarterly",
+    strategy: state.editor.strategy || DEFAULT_STRATEGY,
     color: state.editor.color,
     tickers: state.editor.tickers.map((ticker) => ({
       ticker: ticker.ticker,

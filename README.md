@@ -26,6 +26,13 @@ Basket Lab lets you:
   constituent whose data ends early is removed and its value reallocated.
 - Choose **no, monthly, quarterly, or annual** periodic rebalancing; constituent
   additions always trigger a rebalance.
+- Choose an **investment strategy** for each basket: **Buy and Hold** or
+  **Daily Momentum (Long/Cash)**. The strategy decides when the basket is held
+  versus when capital sits in cash; basket construction and rebalancing are
+  unchanged. Duplicate a basket and change the copy's strategy to compare the
+  same constituents under different rules. See
+  [docs/strategies.md](docs/strategies.md) for the interface, timing convention,
+  and extension steps.
 - Exclude individual holdings with a toggle, or duplicate a basket to compare it
   with and without a name.
 - Add every company in the current sector filter in one click; when the filter is
@@ -38,7 +45,8 @@ Basket Lab lets you:
   aligned series as CSV.
 - Review total return, final value of a $10,000 investment, CAGR, max drawdown
   (with peak/trough dates), trading days, and explicit calculation notes per
-  basket.
+  basket. Strategy runs also report trades, days invested, time invested,
+  average exposure, and ending cash/invested balances.
 - Save baskets between sessions in `app/data/baskets.json`. When a database is
   first available, up to three sample baskets are generated from the sectors and
   tickers in that database (no hardcoded constituents or sector names).
@@ -82,6 +90,12 @@ Optional environment variables:
 | `HOST` | `127.0.0.1` | Bind address for `python -m app` |
 | `PORT` | `8000` | Port for `python -m app` |
 
+Baskets, including the selected strategy, remain in `app/data/baskets.json`.
+That file is deliberately separate from `stocks.sqlite`: ingestion atomically
+replaces the market database, and user-created baskets must survive a rebuild or
+update. Keeping user data out of the replaceable price file avoids a migration
+step on every ingestion run.
+
 Query connections open the price database with SQLite `mode=ro` +
 `PRAGMA query_only`. Ingestion writes a temporary database and atomically swaps
 it into place only after validation, so the dashboard is never pointed at a
@@ -107,12 +121,15 @@ The suite covers return math, CAGR, max drawdown, weight normalization, date
 filtering/clamping, forward filling, dynamic constituent entries and exits,
 addition/exit/rebalance continuity, cash-flat handling when all constituents
 leave, missing tickers, empty and single-stock baskets, invalid ranges, basket
-persistence, the read-only DB connection, all API endpoints, first-run DB
-creation, incremental updates, ingestion failure/busy handling, and a smoke test
-against the real `stocks.sqlite`. The real-database test derives tickers,
-sectors, and date coverage from current metadata, and sample baskets are
-generated from the active database rather than a fixed constituent list.
-Ingestion tests inject fake market data and never call Yahoo Finance.
+persistence (including strategy selection), both strategies' signal sequences,
+zero-return handling, next-day execution timing, look-ahead prevention,
+basket-level application across multiple constituents, the read-only DB
+connection, all API endpoints, first-run DB creation, incremental updates,
+ingestion failure/busy handling, and a smoke test against the real
+`stocks.sqlite`. The real-database test derives tickers, sectors, and date
+coverage from current metadata, and sample baskets are generated from the active
+database rather than a fixed constituent list. Ingestion tests inject fake
+market data and never call Yahoo Finance.
 
 ### Return methodology
 
@@ -151,6 +168,32 @@ Ingestion tests inject fake market data and never call Yahoo Finance.
   calendar days) − 1 when the period is at least one calendar day; max drawdown
   is the largest peak-to-trough decline of the evolving index. Each basket reports
   its own effective start/end and trading-day count.
+- **Investment strategies:** each basket references a strategy. The strategy only
+  chooses portfolio exposure; the basket's constituents, weights, entries, exits,
+  and rebalances are unchanged. The engine applies exposure to the basket's
+  strategy-independent daily return series, so the same basket can be compared
+  under different strategies by duplicating it and changing the copy's strategy.
+  - **Buy and Hold** starts at 100% exposure and never sells because of daily
+    price moves. Constituent rebalances still happen inside the underlying
+    basket.
+  - **Daily Momentum (Long/Cash)** starts invested. After a completed day's close,
+    it stays invested if the basket rose, moves fully to cash if it fell, and
+    keeps the previous position if the return was exactly zero.
+  - **Execution timing:** a signal based on day D's close is applied from that
+    close forward, so the portfolio earns the D→D+1 return only if it was already
+    invested. The first observation in the window is the initial allocation and
+    has no prior close inside the window. This one-day delay avoids look-ahead
+    bias.
+  - **Accounting:** when the strategy exits, the entire position is sold at the
+    close and the cash value is preserved; when it re-enters, all available cash
+    is invested at the basket's current weights (re-entry does not force an extra
+    rebalance). No transaction costs, commissions, taxes, slippage, or cash
+    interest are modeled, and fractional shares are permitted. Trades are
+    strategy trades only (periodic/constituent rebalances are part of basket
+    construction), and `trade_count` includes the initial allocation while
+    `strategy_trade_count` counts later switches. Days invested counts completed
+    return intervals with exposure; percentage of time invested divides by
+    `trading_days - 1`.
 - **Alignment:** all active baskets are aligned to the union of trading dates in
   the requested range for charting. A late constituent does not move its basket's
   start; a basket starts later only when none of its constituents have an earlier
@@ -162,6 +205,10 @@ Ingestion tests inject fake market data and never call Yahoo Finance.
   back to 2016. Historical baskets therefore carry survivorship bias.
 - Rebalances are simulated at closing prices with no transaction costs, taxes,
   slippage, or tracking error. Constituent weights drift between rebalance dates.
+- Strategy signals are simulated at closing prices with the same frictionless
+  assumptions. Daily Momentum can trade often and earns no interest while in
+  cash, so its results are an idealized comparison rather than a tradable track
+  record.
 - A departing constituent is assumed liquidated at its last available adjusted
   close; any cash held when all constituents have exited earns no return.
 - This is a research/exploration tool, not investment advice and not an official
@@ -183,6 +230,12 @@ Ingestion tests inject fake market data and never call Yahoo Finance.
 | `GET` | `/api/ingest/status` | Poll ingestion progress |
 | `GET` | `/api/health` | Dataset health check |
 
+`GET /api/meta` returns the strategy catalog (`strategies`) and default ID.
+`POST /api/compare` accepts `strategy` on each basket payload; omitting it uses
+`buy_and_hold`. Each returned series includes `strategy`, `strategy_name`,
+`exposures`, `portfolio_values`, `cash_values`, `invested_values`,
+`daily_returns`, and `trades`, in addition to the chart values and metrics.
+
 Interactive OpenAPI docs are available at <http://127.0.0.1:8000/docs>.
 
 ### Project layout
@@ -199,6 +252,7 @@ app/
   db.py                # read-only, cached stocks.sqlite access
   ingest.py            # background build/update job, atomic promotion
   returns.py           # basket return/metrics engine (pure functions)
+  strategies.py        # pluggable exposure rules (Buy & Hold, Daily Momentum)
   baskets.py           # JSON basket persistence + sample seeds
   requirements.txt
   requirements-dev.txt
@@ -211,6 +265,7 @@ tests/
   conftest.py          # controlled fixture market DB + app/client fixtures
   helpers.py           # network-free fake ingestion builder
   test_returns.py
+  test_strategies.py
   test_baskets.py
   test_api.py
   test_db.py

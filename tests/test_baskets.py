@@ -81,6 +81,7 @@ def test_create_update_delete_and_persistence(tmp_path: Path):
     assert created["name"] == "My Basket"
     assert created["color"] == "#123456"
     assert created["rebalance"] == "quarterly"
+    assert created["strategy"] == "buy_and_hold"
     assert created["tickers"] == TICKERS
 
     reloaded = BasketStore(path)
@@ -93,10 +94,12 @@ def test_create_update_delete_and_persistence(tmp_path: Path):
         weighting="equal",
         tickers=[{"ticker": "CCC", "weight": 1.0, "excluded": True}],
         rebalance="monthly",
+        strategy="daily_momentum",
     )
     assert updated["name"] == "Renamed"
     assert updated["weighting"] == "equal"
     assert updated["rebalance"] == "monthly"
+    assert updated["strategy"] == "daily_momentum"
     assert updated["created_at"] == created["created_at"]
 
     assert reloaded.delete(created["id"]) is True
@@ -114,10 +117,25 @@ def test_duplicate_basket_gets_unique_name_and_new_color(tmp_path: Path):
     assert copy["name"] == "Tech (copy)"
     assert copy["tickers"] == TICKERS
     assert copy["rebalance"] == "quarterly"
+    assert copy["strategy"] == "buy_and_hold"
     assert copy["color"] != first["color"]
 
     second_copy = store.duplicate(first["id"])
     assert second_copy["name"] == "Tech (copy) (2)"
+
+
+def test_strategy_selection_persists_and_is_copied(tmp_path: Path):
+    path = tmp_path / "baskets.json"
+    store = BasketStore(path)
+    basket = store.create(
+        "Momentum basket",
+        "equal",
+        TICKERS,
+        strategy="daily_momentum",
+    )
+
+    assert BasketStore(path).get(basket["id"])["strategy"] == "daily_momentum"
+    assert store.duplicate(basket["id"])["strategy"] == "daily_momentum"
 
 
 def test_duplicate_missing_basket_raises(tmp_path: Path):
@@ -150,6 +168,7 @@ def test_old_store_without_rebalance_is_migrated_in_memory(tmp_path: Path):
     store = BasketStore(path)
 
     assert store.get("legacy")["rebalance"] == "quarterly"
+    assert store.get("legacy")["strategy"] == "buy_and_hold"
 
 
 def test_corrupt_store_raises_clear_error(tmp_path: Path):
