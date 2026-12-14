@@ -190,6 +190,9 @@ def test_daily_momentum_earns_the_signal_day_and_trades_at_that_close():
         [1.0, 1.10, 0.99, 0.99, 0.99, 1.089]
     )
     assert result.daily_returns.tolist() == pytest.approx([0.0, 0.10, -0.10, 0.0, 0.0, 0.10])
+    # The position in force *during* each date: the sell happens at the close
+    # of the down day, so that day still shows as invested.
+    assert result.positions.tolist() == pytest.approx([1.0, 1.0, 1.0, 0.0, 0.0, 1.0])
     # If the signal were applied on the same close, the -10% day would have
     # been avoided and the value would be 1.10, not 0.99.
     assert result.index_values[2] == pytest.approx(0.99)
@@ -240,6 +243,7 @@ def test_daily_momentum_zero_day_does_not_force_a_trade():
 
     assert result.exposures.tolist() == pytest.approx([1.0, 1.0, 1.0, 1.0, 1.0])
     assert [trade["date"] for trade in result.trades] == [D0]
+    assert result.positions.tolist() == pytest.approx([1.0, 1.0, 1.0, 1.0, 1.0])
     assert result.metrics["trade_count"] == 1
     assert result.metrics["strategy_trade_count"] == 0
     assert result.metrics["pct_time_invested"] == pytest.approx(100.0)
@@ -384,9 +388,11 @@ def test_compare_aligns_strategy_arrays_for_a_late_starting_basket():
     late = result["series"][1]
     assert late["values"][:2] == [None, None]
     assert late["exposures"][:2] == [None, None]
+    assert late["positions"][:2] == [None, None]
     assert late["portfolio_values"][:2] == [None, None]
     assert late["daily_returns"][:2] == [None, None]
     assert late["exposures"][2:] == pytest.approx([1.0, 1.0])
+    assert late["positions"][2:] == pytest.approx([1.0, 1.0])
 
 
 def test_unknown_strategy_in_basket_spec_is_a_computation_error():

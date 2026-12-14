@@ -16,6 +16,10 @@ Each saved basket stores a `strategy` ID. The default is `buy_and_hold`, so olde
 basket files continue to work without migration. To compare one basket under both
 strategies, duplicate it and change the copy's strategy.
 
+In the dashboard, the strategy can be changed in the basket editor or directly
+from the **Metrics detail** table; the latter updates the saved basket through
+`PATCH /api/baskets/{id}/strategy` and recalculates the chart.
+
 ## Interface
 
 `app/strategies.py` defines `InvestmentStrategy`:
@@ -117,6 +121,10 @@ each interval, i.e. the invested/cash mix is treated as rebalanced to that targe
 at each close (there are no costs, so the implicit rebalancing is free).
 Exposure, cash, and invested balances are end-of-day values after any trade at
 that close; the day's return was earned under the previous day's exposure.
+The API therefore exposes both `exposures` (the target held from that close into
+the next interval) and `positions` (the exposure that was in force *during* the
+date). The chart tooltip uses `positions`, so a down day that triggers a sell
+still shows **Invested** for that day; the following day shows **Cash**.
 Re-entry buys the basket as it exists at that close; it does not force an extra
 constituent rebalance. Periodic and constituent-driven rebalances remain on the
 basket's configured schedule.

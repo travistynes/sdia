@@ -32,7 +32,8 @@ Basket Lab lets you:
   unchanged. Duplicate a basket and change the copy's strategy to compare the
   same constituents under different rules. See
   [docs/strategies.md](docs/strategies.md) for the interface, timing convention,
-  and extension steps.
+  and extension steps. You can also change a visible basket's strategy directly
+  from the **Metrics detail** table.
 - Exclude individual holdings with a toggle, or duplicate a basket to compare it
   with and without a name.
 - Add every company in the current sector filter in one click; when the filter is
@@ -41,8 +42,8 @@ Basket Lab lets you:
   YTD / 1Y / 3Y / 5Y / 10Y / Max presets.
 - Compare cumulative performance on a **growth-of-$10,000** chart; summary cards
   and tooltips also show percent returns.
-- Hover for exact dates/values, toggle series from the legend, and download the
-  aligned series as CSV.
+- Hover for exact dates/values and the position held that day (invested or cash),
+  toggle series from the legend, and download the aligned series as CSV.
 - Review total return, final value of a $10,000 investment, CAGR, max drawdown
   (with peak/trough dates), trading days, and explicit calculation notes per
   basket. Strategy runs also report trades, days invested, time invested,
@@ -183,7 +184,8 @@ market data and never call Yahoo Finance.
     close forward, so the portfolio earns the D→D+1 return only if it was already
     invested. The first observation in the window is the initial allocation and
     has no prior close inside the window. This one-day delay avoids look-ahead
-    bias.
+    bias. Chart tooltips show the position in force during the hovered date, so
+    a day that ends with a sell still shows **Invested** for that day.
   - **Accounting:** when the strategy exits, the entire position is sold at the
     close and the cash value is preserved; when it re-enters, all available cash
     is invested at the basket's current weights (re-entry does not force an extra
@@ -222,6 +224,7 @@ market data and never call Yahoo Finance.
 | `GET` | `/api/baskets` | List saved baskets |
 | `POST` | `/api/baskets` | Create a basket |
 | `PUT` | `/api/baskets/{id}` | Update a basket |
+| `PATCH` | `/api/baskets/{id}/strategy` | Change only a basket's strategy |
 | `DELETE` | `/api/baskets/{id}` | Delete a basket |
 | `POST` | `/api/baskets/{id}/duplicate` | Duplicate a basket |
 | `POST` | `/api/compare` | Compute aligned basket series and metrics |
@@ -233,8 +236,11 @@ market data and never call Yahoo Finance.
 `GET /api/meta` returns the strategy catalog (`strategies`) and default ID.
 `POST /api/compare` accepts `strategy` on each basket payload; omitting it uses
 `buy_and_hold`. Each returned series includes `strategy`, `strategy_name`,
-`exposures`, `portfolio_values`, `cash_values`, `invested_values`,
+`exposures`, `positions`, `portfolio_values`, `cash_values`, `invested_values`,
 `daily_returns`, and `trades`, in addition to the chart values and metrics.
+`exposures` is the end-of-day target for the next interval; `positions` is the
+exposure that was in force during that date, which is what the chart tooltip
+displays.
 
 Interactive OpenAPI docs are available at <http://127.0.0.1:8000/docs>.
 

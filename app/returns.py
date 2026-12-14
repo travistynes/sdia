@@ -24,7 +24,9 @@ Conventions
   the basket after each close. The basket series itself is calculated first as if
   fully invested; the strategy only multiplies that series' daily returns by the
   exposure that was in force going into each interval. Signals therefore use only
-  completed information and are applied from the next interval.
+  completed information and are applied from the next interval. A day's
+  ``positions`` entry is the exposure held during that day; ``exposures`` is the
+  end-of-day target applied from that close onward.
 * Portfolio accounting is frictionless: no transaction costs, commissions,
   taxes, slippage, or cash interest, and fractional shares are permitted. All of
   this is centralized in :func:`_apply_strategy` so it can be extended later.
@@ -110,6 +112,7 @@ class BasketResult:
     basket_index_values: np.ndarray
     display_values: np.ndarray
     exposures: np.ndarray
+    positions: np.ndarray
     cash_values: np.ndarray
     invested_values: np.ndarray
     daily_returns: np.ndarray
@@ -196,6 +199,7 @@ class _StrategyRun:
     strategy_name: str
     index_values: np.ndarray
     exposures: np.ndarray
+    positions: np.ndarray
     cash_values: np.ndarray
     invested_values: np.ndarray
     daily_returns: np.ndarray
@@ -313,6 +317,13 @@ def _apply_strategy(
     daily_returns[1:] = index_values[1:] / index_values[:-1] - 1.0
     cash_values = index_values * (1.0 - exposures)
     invested_values = index_values * exposures
+    # The position in force *during* a date's interval is the previous close's
+    # target exposure. The first date uses the initial allocation, even though
+    # it has no prior return inside the window.
+    positions = np.empty(n, dtype="float64")
+    positions[0] = exposures[0]
+    if n > 1:
+        positions[1:] = exposures[:-1]
 
     invested_intervals = exposures[:-1]
     days_invested = int(np.count_nonzero(invested_intervals > 1e-12))
@@ -329,6 +340,7 @@ def _apply_strategy(
         strategy_name=strategy.name,
         index_values=index_values,
         exposures=exposures,
+        positions=positions,
         cash_values=cash_values,
         invested_values=invested_values,
         daily_returns=daily_returns,
@@ -908,6 +920,7 @@ def compute_basket(
         basket_index_values=basket_values,
         display_values=_display_values(index_values, mode),
         exposures=strategy_run.exposures,
+        positions=strategy_run.positions,
         cash_values=strategy_run.cash_values,
         invested_values=strategy_run.invested_values,
         daily_returns=strategy_run.daily_returns,
@@ -1036,6 +1049,7 @@ def compare_baskets(
                 "strategy_name": result.strategy_name,
                 "values": aligned,
                 "exposures": aligned_values(result.exposures),
+                "positions": aligned_values(result.positions),
                 "portfolio_values": aligned_values(
                     (float(value) * 10_000.0 for value in result.index_values), 2
                 ),

@@ -65,6 +65,12 @@ class CompareBasket(BasketPayload):
     id: str | None = None
 
 
+class StrategyUpdate(BaseModel):
+    strategy: str
+
+    model_config = {"extra": "ignore"}
+
+
 class CompareRequest(BaseModel):
     start: date
     end: date
@@ -389,6 +395,15 @@ def create_app(
             rebalance=payload.rebalance,
             strategy=strategy,
         )
+
+    @app.patch("/api/baskets/{basket_id}/strategy")
+    def update_basket_strategy(
+        basket_id: str, payload: StrategyUpdate
+    ) -> dict[str, Any]:
+        if store.get(basket_id) is None:
+            raise HTTPException(status_code=404, detail="Basket not found.")
+        strategy = _validated_strategy(payload.strategy)
+        return store.update_strategy(basket_id, strategy)
 
     @app.delete("/api/baskets/{basket_id}", status_code=204)
     def delete_basket(basket_id: str) -> Response:

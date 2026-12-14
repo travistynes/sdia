@@ -1303,6 +1303,21 @@ button:focus-visible {
   vertical-align: middle;
 }
 
+.strategy-select {
+  width: auto;
+  max-width: 170px;
+  height: 28px;
+  padding: 0 24px 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.strategy-select:disabled {
+  opacity: 0.7;
+}
+
 .note-count {
   display: inline-flex;
   align-items: center;

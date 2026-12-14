@@ -138,6 +138,24 @@ def test_strategy_selection_persists_and_is_copied(tmp_path: Path):
     assert store.duplicate(basket["id"])["strategy"] == "daily_momentum"
 
 
+def test_update_strategy_leaves_the_rest_of_the_basket_unchanged(tmp_path: Path):
+    path = tmp_path / "baskets.json"
+    store = BasketStore(path)
+    basket = store.create("Momentum basket", "custom", TICKERS, color="#123456")
+
+    updated = store.update_strategy(basket["id"], "daily_momentum")
+
+    assert updated["strategy"] == "daily_momentum"
+    assert updated["name"] == basket["name"]
+    assert updated["weighting"] == basket["weighting"]
+    assert updated["tickers"] == basket["tickers"]
+    assert updated["color"] == basket["color"]
+    assert BasketStore(path).get(basket["id"])["strategy"] == "daily_momentum"
+
+    with pytest.raises(BasketStoreError, match="not found"):
+        store.update_strategy("does-not-exist", "daily_momentum")
+
+
 def test_duplicate_missing_basket_raises(tmp_path: Path):
     store = BasketStore(tmp_path / "baskets.json")
     with pytest.raises(BasketStoreError, match="not found"):

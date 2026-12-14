@@ -189,6 +189,18 @@ class BasketStore:
             self._write_locked(state)
             return True
 
+    def update_strategy(self, basket_id: str, strategy: str) -> dict[str, Any]:
+        """Change only the investment strategy, leaving constituents untouched."""
+        with self._lock:
+            state = self._read_locked()
+            for basket in state["baskets"]:
+                if basket["id"] == basket_id:
+                    basket["strategy"] = strategy
+                    basket["updated_at"] = _now()
+                    self._write_locked(state)
+                    return basket
+            raise BasketStoreError(f"Basket {basket_id!r} was not found.")
+
     def duplicate(self, basket_id: str) -> dict[str, Any]:
         with self._lock:
             state = self._read_locked()

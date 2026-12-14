@@ -175,6 +175,53 @@ def test_create_basket_rejects_unknown_ticker(client):
     assert "Unknown ticker" in response.json()["detail"]
 
 
+def test_patch_basket_strategy_only_updates_strategy(client):
+    created = client.post(
+        "/api/baskets",
+        json=payload("Strategy target", [ticker("AAA"), ticker("BBB")]),
+    )
+    assert created.status_code == 201
+    basket = created.json()
+
+    patched = client.patch(
+        f"/api/baskets/{basket['id']}/strategy",
+        json={"strategy": "daily_momentum"},
+    )
+    assert patched.status_code == 200
+    updated = patched.json()
+    assert updated["id"] == basket["id"]
+    assert updated["name"] == "Strategy target"
+    assert updated["strategy"] == "daily_momentum"
+    assert updated["weighting"] == basket["weighting"]
+    assert updated["rebalance"] == basket["rebalance"]
+    assert updated["tickers"] == basket["tickers"]
+
+    listed = client.get("/api/baskets").json()["baskets"]
+    persisted = next(item for item in listed if item["id"] == basket["id"])
+    assert persisted["strategy"] == "daily_momentum"
+
+    duplicated = client.post(f"/api/baskets/{basket['id']}/duplicate")
+    assert duplicated.json()["strategy"] == "daily_momentum"
+
+
+def test_patch_basket_strategy_rejects_invalid_strategy_and_missing_basket(client):
+    created = client.post("/api/baskets", json=payload("Patch me", [ticker("AAA")]))
+    basket_id = created.json()["id"]
+
+    invalid = client.patch(
+        f"/api/baskets/{basket_id}/strategy",
+        json={"strategy": "moon_phase"},
+    )
+    assert invalid.status_code == 422
+    assert "Unknown investment strategy" in invalid.json()["detail"]
+
+    missing = client.patch(
+        "/api/baskets/does-not-exist/strategy",
+        json={"strategy": "daily_momentum"},
+    )
+    assert missing.status_code == 404
+
+
 def test_create_basket_rejects_duplicate_ticker(client):
     response = client.post(
         "/api/baskets", json=payload("Dup", [ticker("AAA"), ticker("AAA")])
@@ -347,6 +394,9 @@ def test_compare_daily_momentum_uses_next_day_exposure(client):
     # The -10% day is earned, then cash avoids the following +22% day. The
     # portfolio re-enters at that close and earns the next +9% day.
     assert series["exposures"] == pytest.approx([1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
+    # Position held during each day. The sell on the -10% day happens at that
+    # close, so the day itself was still invested.
+    assert series["positions"] == pytest.approx([1.0, 1.0, 0.0, 1.0, 1.0, 0.0])
     assert series["portfolio_values"][0] == pytest.approx(10_000.0)
     assert series["portfolio_values"][1] == pytest.approx(9_000.0)
     assert series["cash_values"][1] == pytest.approx(9_000.0)

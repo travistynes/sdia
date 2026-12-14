@@ -750,6 +750,7 @@ function bindEvents() {
     drawChart();
   });
   dom.download.addEventListener("click", downloadCsv);
+  dom.metricsBody.addEventListener("change", onMetricsStrategyChange);
 
   dom.chart.addEventListener("pointermove", onChartPointerMove);
   dom.chart.addEventListener("pointerleave", hideHover);
@@ -1344,6 +1345,32 @@ function onLegendClick(event) {
   drawChart();
 }
 
+function renderTableStrategyControl(series) {
+  const basket = state.baskets.find((item) => item.id === series.id);
+  if (!basket) {
+    return `<span class="strategy-cell" title="${escapeHtml(
+      strategyName(series.strategy)
+    )}">${escapeHtml(strategyShortName(series.strategy))}</span>`;
+  }
+
+  const selected = strategyById(series.strategy || basket.strategy).id;
+  const options = strategyOptions()
+    .map(
+      (strategy) =>
+        `<option value="${escapeHtml(strategy.id)}"${
+          strategy.id === selected ? " selected" : ""
+        }>${escapeHtml(strategy.short_name || strategy.name)}</option>`
+    )
+    .join("");
+  return `
+    <select
+      class="strategy-select"
+      data-strategy-basket="${escapeHtml(basket.id)}"
+      aria-label="Strategy for ${escapeHtml(basket.name)}"
+      title="Change the strategy for ${escapeHtml(basket.name)}"
+    >${options}</select>`;
+}
+
 function renderMetricsTable() {
   const result = state.result;
   if (!result) {
@@ -1374,9 +1401,7 @@ function renderMetricsTable() {
           </span>
         </td>
         <td>
-          <span class="strategy-cell" title="${escapeHtml(
-            strategyName(series.strategy)
-          )}">${escapeHtml(strategyShortName(series.strategy))}</span>
+          ${renderTableStrategyControl(series)}
         </td>
         <td>${summary.included_count ?? 0} / ${summary.requested_count ?? 0}</td>
         <td>${formatDate(metrics.start_date)}</td>
@@ -1414,6 +1439,41 @@ function renderMetricsTable() {
   dom.metricsBody.innerHTML = rows.length
     ? rows.join("")
     : `<tr><td colspan="13" class="table-empty">No metrics available for this range.</td></tr>`;
+}
+
+async function onMetricsStrategyChange(event) {
+  const select = event.target.closest("select[data-strategy-basket]");
+  if (!select) return;
+  const basketId = select.dataset.strategyBasket;
+  const basket = state.baskets.find((item) => item.id === basketId);
+  if (!basket) return;
+
+  const previous = basket.strategy || DEFAULT_STRATEGY;
+  const next = select.value;
+  if (next === previous) return;
+
+  select.disabled = true;
+  try {
+    const saved = await api(
+      `/api/baskets/${encodeURIComponent(basketId)}/strategy`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ strategy: next }),
+      }
+    );
+    const index = state.baskets.findIndex((item) => item.id === saved.id);
+    if (index >= 0) state.baskets[index] = saved;
+    renderBasketList();
+    toast(
+      `Strategy for “${saved.name}” set to ${strategyShortName(saved.strategy)}.`
+    );
+    await refresh();
+  } catch (error) {
+    select.value = previous;
+    toast(error.message, true);
+  } finally {
+    if (select.isConnected) select.disabled = false;
+  }
 }
 
 function updateChartSubtitle() {
@@ -1766,15 +1826,15 @@ function showHover(index) {
       const value = series.values[index];
       if (value == null || !Number.isFinite(value)) return "";
       const ret = displayReturn(value, geometry.mode);
-      const exposure = series.exposures?.[index];
+      const exposure = series.positions?.[index] ?? series.exposures?.[index];
       const exposureLabel =
         exposure == null
           ? ""
           : exposure >= 0.999
-            ? "Next: Invested"
+            ? "Invested"
             : exposure <= 0.001
-              ? "Next: Cash"
-              : `Next: ${(exposure * 100).toFixed(0)}% invested`;
+              ? "Cash"
+              : `${(exposure * 100).toFixed(0)}% invested`;
       const secondaryParts = [];
       if (exposureLabel) {
         secondaryParts.push(
