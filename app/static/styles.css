@@ -910,6 +910,10 @@ button:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.metric-mini dt.metric-cagr {
+  cursor: help;
+}
+
 .metric-mini dd.metric-dollar {
   color: var(--ink);
   font-size: 14px;

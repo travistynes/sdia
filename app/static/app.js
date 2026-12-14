@@ -1238,7 +1238,7 @@ function renderMetricCards() {
             >${fmtMoney(metrics.final_growth_of_10000)}</dd>
           </div>
           <div>
-            <dt>CAGR</dt>
+            <dt class="metric-cagr" title="Compound Annual Growth Rate">CAGR</dt>
             <dd title="Annualized return over the basket's effective window">
               ${metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)}
             </dd>
