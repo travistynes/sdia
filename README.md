@@ -42,6 +42,15 @@ Basket Lab lets you:
   YTD / 1Y / 3Y / 5Y / 10Y / Max presets.
 - Compare cumulative performance on a **growth-of-$10,000** chart; summary cards
   and tooltips also show percent returns.
+- Review a drawdown area plot drawn in the lower region of the same chart as the
+  cumulative comparison lines, sharing one x-axis. It uses each strategy's actual
+  portfolio value history, has a dollar y-axis for the upper region and a
+  percentage y-axis for the lower region, and shares the cumulative legend.
+  Max-drawdown markers and hover tooltips remain.
+- Review a **Monthly Returns** heatmap with January–December columns, annual
+  returns, fixed red-to-green color scales, partial-period markers, and a
+  per-basket selector. Months without data remain blank instead of showing zero.
+  See [docs/analytics.md](docs/analytics.md) for the definitions and API fields.
 - Hover for exact dates/values and the position held that day (invested or cash),
   toggle series from the legend, and download the aligned series as CSV.
 - Review total return, final value of a $10,000 investment, CAGR, max drawdown
@@ -124,8 +133,10 @@ addition/exit/rebalance continuity, cash-flat handling when all constituents
 leave, missing tickers, empty and single-stock baskets, invalid ranges, basket
 persistence (including strategy selection), both strategies' signal sequences,
 zero-return handling, next-day execution timing, look-ahead prevention,
-basket-level application across multiple constituents, the read-only DB
-connection, all API endpoints, first-run DB creation, incremental updates,
+basket-level application across multiple constituents, drawdown paths and
+recovery, max-drawdown metric agreement, monthly/annual compounding, partial
+months and years, omitted missing months, strategy cash behavior, the read-only
+DB connection, all API endpoints, first-run DB creation, incremental updates,
 ingestion failure/busy handling, and a smoke test against the real
 `stocks.sqlite`. The real-database test derives tickers, sectors, and date
 coverage from current metadata, and sample baskets are generated from the active
@@ -169,6 +180,19 @@ market data and never call Yahoo Finance.
   calendar days) − 1 when the period is at least one calendar day; max drawdown
   is the largest peak-to-trough decline of the evolving index. Each basket reports
   its own effective start/end and trading-day count.
+- **Drawdown analysis:** drawdown is computed from the actual strategy portfolio
+  values, including cash, as `current value / running historical peak − 1`. The
+  chart starts from the initial portfolio value, adds no separate cash timing,
+  and its most negative point agrees with the summary max-drawdown metric.
+  Tooltips show the portfolio value, running peak, and drawdown at the hovered
+  date; markers identify each series' maximum drawdown.
+- **Monthly and annual returns:** the first month uses the initial portfolio
+  value as its beginning value; each later month starts at the previous month's
+  ending portfolio value. Monthly returns therefore compound from actual daily
+  portfolio values, and annual returns use the same beginning/ending values rather
+  than adding monthly percentages. Months with no observations are omitted.
+  Partial months and years—where the selected range or available data does not
+  cover the full calendar period—are flagged with `*`.
 - **Investment strategies:** each basket references a strategy. The strategy only
   chooses portfolio exposure; the basket's constituents, weights, entries, exits,
   and rebalances are unchanged. The engine applies exposure to the basket's
@@ -237,7 +261,8 @@ market data and never call Yahoo Finance.
 `POST /api/compare` accepts `strategy` on each basket payload; omitting it uses
 `buy_and_hold`. Each returned series includes `strategy`, `strategy_name`,
 `exposures`, `positions`, `portfolio_values`, `cash_values`, `invested_values`,
-`daily_returns`, and `trades`, in addition to the chart values and metrics.
+`daily_returns`, `trades`, `drawdowns`, `drawdown_peaks`, `monthly_returns`,
+and `annual_returns`, in addition to the chart values and metrics.
 `exposures` is the end-of-day target for the next interval; `positions` is the
 exposure that was in force during that date, which is what the chart tooltip
 displays.
@@ -272,6 +297,7 @@ tests/
   helpers.py           # network-free fake ingestion builder
   test_returns.py
   test_strategies.py
+  test_analytics.py
   test_baskets.py
   test_api.py
   test_db.py

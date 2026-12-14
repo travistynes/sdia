@@ -310,6 +310,14 @@ def test_compare_two_equal_weight_baskets(client):
     )
     assert tech["metrics"]["max_drawdown_pct"] is not None
     assert tech["weight_summary"]["included_count"] == 2
+    for item in body["series"]:
+        assert len(item["drawdowns"]) == len(body["dates"])
+        assert len(item["drawdown_peaks"]) == len(body["dates"])
+        assert min(item["drawdowns"]) * 100.0 == pytest.approx(
+            item["metrics"]["max_drawdown_pct"], abs=1e-4
+        )
+        assert item["monthly_returns"]
+        assert item["annual_returns"]
 
 
 def compare_basket_payload(name: str, tickers: list[dict]) -> dict:
@@ -405,6 +413,22 @@ def test_compare_daily_momentum_uses_next_day_exposure(client):
     assert series["invested_values"][2] == pytest.approx(9_000.0)
     assert series["invested_values"][3] == pytest.approx(9_818.181818)
     assert series["daily_returns"][1] == pytest.approx(-0.1)
+    assert min(series["drawdowns"]) * 100.0 == pytest.approx(
+        series["metrics"]["max_drawdown_pct"], abs=1e-4
+    )
+    assert series["drawdown_peaks"][0] == pytest.approx(10_000.0)
+    assert len(series["monthly_returns"]) == 1
+    month = series["monthly_returns"][0]
+    assert month["year"] == 2020
+    assert month["month"] == 1
+    assert month["return_pct"] == pytest.approx(-18.181818, abs=1e-5)
+    assert month["start_value"] == pytest.approx(10_000.0)
+    assert month["end_value"] == pytest.approx(8_181.82)
+    assert month["partial"] is True
+    assert month["start_date"] == D0
+    assert month["end_date"] == D5
+    assert series["annual_returns"][0]["year"] == 2020
+    assert series["annual_returns"][0]["partial"] is True
     assert series["metrics"]["trade_count"] == 5
     assert series["metrics"]["strategy_trade_count"] == 4
     assert series["metrics"]["days_invested"] == 3
@@ -457,6 +481,14 @@ def test_compare_same_basket_with_two_strategies_gets_unique_series_ids(client):
     }
     assert series[0]["id"] != series[1]["id"]
     assert series[0]["values"][-1] != series[1]["values"][-1]
+    assert abs(
+        series[0]["monthly_returns"][0]["return_pct"]
+        - series[1]["monthly_returns"][0]["return_pct"]
+    ) > 1e-6
+    for item in series:
+        assert min(item["drawdowns"]) * 100.0 == pytest.approx(
+            item["metrics"]["max_drawdown_pct"], abs=1e-4
+        )
 
 
 def test_compare_constituent_exit_reallocates_to_remaining(client):

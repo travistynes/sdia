@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261213a" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261214c" />
   </head>
   <body>
     <header class="app-header">
@@ -144,7 +144,7 @@
           <section class="card panel chart-panel" id="chart-panel" aria-labelledby="chart-heading">
             <div class="chart-head">
               <div>
-                <h2 id="chart-heading">Cumulative comparison</h2>
+                <h2 id="chart-heading">Cumulative comparison &amp; drawdown</h2>
                 <p class="subtle" id="chart-subtitle">Waiting for data…</p>
               </div>
               <div class="chart-tools">
@@ -161,7 +161,7 @@
               <svg
                 id="chart"
                 role="img"
-                aria-label="Cumulative basket return comparison chart"
+                aria-label="Cumulative value and drawdown comparison chart"
               ></svg>
               <div class="chart-tooltip" id="chart-tooltip" hidden></div>
               <div class="chart-empty" id="chart-empty" hidden></div>
@@ -174,6 +174,59 @@
               the index level. Strategy signals use completed basket returns and are
               applied from the next trading day. These are not official benchmark
               indices. Missing prices are carried forward after entry.
+            </p>
+          </section>
+
+          <section
+            class="card panel heatmap-panel"
+            id="heatmap-panel"
+            aria-labelledby="heatmap-heading"
+          >
+            <div class="chart-head">
+              <div>
+                <h2 id="heatmap-heading">Monthly Returns</h2>
+                <p class="subtle" id="heatmap-subtitle">
+                  Monthly and annual returns from actual portfolio values
+                </p>
+              </div>
+              <label class="field heatmap-select-field">
+                <span class="field-label">Basket</span>
+                <select
+                  id="heatmap-series"
+                  aria-label="Basket shown in the monthly returns heatmap"
+                  disabled
+                ></select>
+              </label>
+            </div>
+            <div class="heatmap-scales" aria-label="Heatmap color scales">
+              <div class="heatmap-scale">
+                <span class="heatmap-scale-label">Monthly</span>
+                <span>-5%</span>
+                <span class="heatmap-scale-bar" aria-hidden="true"></span>
+                <span>+5%</span>
+              </div>
+              <div class="heatmap-scale">
+                <span class="heatmap-scale-label">Annual</span>
+                <span>-20%</span>
+                <span class="heatmap-scale-bar" aria-hidden="true"></span>
+                <span>+20%</span>
+              </div>
+            </div>
+            <div class="heatmap-wrap" id="heatmap-wrap">
+              <div class="heatmap-scroll">
+                <table class="heatmap-table" id="heatmap-table" hidden>
+                  <thead id="heatmap-head"></thead>
+                  <tbody id="heatmap-body"></tbody>
+                </table>
+              </div>
+              <div class="chart-tooltip heatmap-tooltip" id="heatmap-tooltip" hidden></div>
+              <div class="heatmap-empty" id="heatmap-empty" hidden></div>
+            </div>
+            <p class="disclaimer">
+              Monthly returns compound the actual daily portfolio values; annual
+              returns use the same values. Both color scales are fixed across
+              baskets. An asterisk marks a partial month or year. Months without
+              available data are left blank.
             </p>
           </section>
 
@@ -361,6 +414,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261213a"></script>
+    <script src="/static/app.js?v=20261214c"></script>
   </body>
 </html>

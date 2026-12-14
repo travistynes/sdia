@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -113,10 +113,14 @@ class BasketResult:
     display_values: np.ndarray
     exposures: np.ndarray
     positions: np.ndarray
+    drawdowns: np.ndarray
+    drawdown_peaks: np.ndarray
     cash_values: np.ndarray
     invested_values: np.ndarray
     daily_returns: np.ndarray
     trades: list[dict[str, Any]]
+    monthly_returns: list[dict[str, Any]]
+    annual_returns: list[dict[str, Any]]
     metrics: dict[str, Any]
     warnings: list[str]
     constituents: list[dict[str, Any]]
@@ -200,6 +204,8 @@ class _StrategyRun:
     index_values: np.ndarray
     exposures: np.ndarray
     positions: np.ndarray
+    drawdowns: np.ndarray
+    drawdown_peaks: np.ndarray
     cash_values: np.ndarray
     invested_values: np.ndarray
     daily_returns: np.ndarray
@@ -313,6 +319,8 @@ def _apply_strategy(
     if bool(np.all(exposures == 1.0)):
         index_values = basket_values.astype("float64", copy=True)
 
+    drawdown_peaks = np.maximum.accumulate(index_values)
+    drawdowns = index_values / drawdown_peaks - 1.0
     daily_returns = np.zeros(n, dtype="float64")
     daily_returns[1:] = index_values[1:] / index_values[:-1] - 1.0
     cash_values = index_values * (1.0 - exposures)
@@ -341,6 +349,8 @@ def _apply_strategy(
         index_values=index_values,
         exposures=exposures,
         positions=positions,
+        drawdowns=drawdowns,
+        drawdown_peaks=drawdown_peaks,
         cash_values=cash_values,
         invested_values=invested_values,
         daily_returns=daily_returns,
@@ -352,6 +362,119 @@ def _apply_strategy(
         final_cash_value=_round(float(cash_values[-1]) * 10_000.0, 2),
         final_invested_value=_round(float(invested_values[-1]) * 10_000.0, 2),
     )
+
+
+def _month_end(day: date) -> date:
+    if day.month == 12:
+        next_month = date(day.year + 1, 1, 1)
+    else:
+        next_month = date(day.year, day.month + 1, 1)
+    return next_month - timedelta(days=1)
+
+
+def _period_returns(
+    portfolio_values: np.ndarray,
+    dates: Sequence[date],
+    market_dates: pd.DatetimeIndex,
+    range_start: date,
+    range_end: date,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Aggregate monthly and annual returns from actual portfolio values.
+
+    The first period starts at the portfolio's first value. Every later period
+    starts at the previous period's ending value, so monthly returns compound
+    to the portfolio's total return and annual returns use the same dollar
+    values. Periods without an observation are omitted rather than reported as
+    zero. Partial months/years are flagged from the selected range and from
+    available market trading dates.
+    """
+    if len(dates) == 0 or len(portfolio_values) != len(dates):
+        return [], []
+
+    values = [float(value) for value in portfolio_values]
+    market_days = [timestamp.date() for timestamp in market_dates]
+
+    month_market: dict[tuple[int, int], tuple[date, date]] = {}
+    year_market: dict[int, tuple[date, date]] = {}
+    for day in market_days:
+        month_key = (day.year, day.month)
+        first, last = month_market.get(month_key, (day, day))
+        month_market[month_key] = (min(first, day), max(last, day))
+        first, last = year_market.get(day.year, (day, day))
+        year_market[day.year] = (min(first, day), max(last, day))
+
+    month_groups: dict[tuple[int, int], list[int]] = {}
+    year_groups: dict[int, list[int]] = {}
+    for index, day in enumerate(dates):
+        month_groups.setdefault((day.year, day.month), []).append(index)
+        year_groups.setdefault(day.year, []).append(index)
+
+    def build(
+        groups: dict[Any, list[int]], *, annual: bool
+    ) -> list[dict[str, Any]]:
+        records: list[dict[str, Any]] = []
+        previous_end: float | None = None
+        for key in sorted(groups):
+            indexes = groups[key]
+            end_value = values[indexes[-1]]
+            start_value = values[0] if previous_end is None else previous_end
+            if start_value <= 0:
+                previous_end = end_value
+                continue
+            return_pct = (end_value / start_value - 1.0) * 100.0
+            first_date = dates[indexes[0]]
+            last_date = dates[indexes[-1]]
+            if annual:
+                year = int(key)
+                period_start = date(year, 1, 1)
+                period_end = date(year, 12, 31)
+                market_first, market_last = year_market.get(
+                    year, (first_date, last_date)
+                )
+                range_partial = (
+                    (year == range_start.year and range_start > period_start)
+                    or (year == range_end.year and range_end < period_end)
+                )
+            else:
+                year, month = key
+                period_start = date(year, month, 1)
+                period_end = _month_end(period_start)
+                market_first, market_last = month_market.get(
+                    (year, month), (first_date, last_date)
+                )
+                range_partial = (
+                    (
+                        (year, month)
+                        == (range_start.year, range_start.month)
+                        and range_start > period_start
+                    )
+                    or (
+                        (year, month) == (range_end.year, range_end.month)
+                        and range_end < period_end
+                    )
+                )
+            partial = bool(
+                range_partial
+                or first_date > market_first
+                or last_date < market_last
+                or len(indexes) < 2
+            )
+            record: dict[str, Any] = {
+                "year": year,
+                "return_pct": _round(return_pct, 6),
+                "start_value": _round(start_value * 10_000.0, 2),
+                "end_value": _round(end_value * 10_000.0, 2),
+                "partial": partial,
+                "start_date": first_date.isoformat(),
+                "end_date": last_date.isoformat(),
+            }
+            if not annual:
+                record["month"] = month
+            records.append(record)
+            previous_end = end_value
+        return records
+
+    return build(month_groups, annual=False), build(year_groups, annual=True)
 
 
 # ----------------------------------------------------------------------
@@ -743,6 +866,9 @@ def compute_basket(
     basket_values = index_values
     strategy_run = _apply_strategy(basket_values, dates, spec.strategy)
     index_values = strategy_run.index_values
+    monthly_returns, annual_returns = _period_returns(
+        index_values, dates, frame.index, start_date, end_date
+    )
     active_at_end = [ticker for ticker in participant_tickers if ticker in active_tickers]
     active_at_end_set = set(active_at_end)
 
@@ -836,8 +962,8 @@ def compute_basket(
     if calendar_days > 0:
         cagr = float(index_values[-1] ** (365.25 / calendar_days) - 1.0)
 
-    running_max = np.maximum.accumulate(index_values)
-    drawdowns = index_values / running_max - 1.0
+    drawdowns = strategy_run.drawdowns
+    drawdown_peaks = strategy_run.drawdown_peaks
     trough_index = int(np.argmin(drawdowns))
     peak_index = int(np.argmax(index_values[: trough_index + 1]))
     max_drawdown = float(drawdowns[trough_index])
@@ -921,10 +1047,14 @@ def compute_basket(
         display_values=_display_values(index_values, mode),
         exposures=strategy_run.exposures,
         positions=strategy_run.positions,
+        drawdowns=drawdowns,
+        drawdown_peaks=drawdown_peaks,
         cash_values=strategy_run.cash_values,
         invested_values=strategy_run.invested_values,
         daily_returns=strategy_run.daily_returns,
         trades=strategy_run.trades,
+        monthly_returns=monthly_returns,
+        annual_returns=annual_returns,
         metrics=metrics,
         warnings=_dedupe(warnings),
         constituents=constituents,
@@ -1050,6 +1180,10 @@ def compare_baskets(
                 "values": aligned,
                 "exposures": aligned_values(result.exposures),
                 "positions": aligned_values(result.positions),
+                "drawdowns": aligned_values(result.drawdowns),
+                "drawdown_peaks": aligned_values(
+                    (float(value) * 10_000.0 for value in result.drawdown_peaks), 2
+                ),
                 "portfolio_values": aligned_values(
                     (float(value) * 10_000.0 for value in result.index_values), 2
                 ),
@@ -1061,6 +1195,8 @@ def compare_baskets(
                 ),
                 "daily_returns": aligned_values(result.daily_returns),
                 "trades": result.trades,
+                "monthly_returns": result.monthly_returns,
+                "annual_returns": result.annual_returns,
                 "metrics": result.metrics,
                 "warnings": result.warnings,
                 "constituents": result.constituents,

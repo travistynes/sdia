@@ -39,6 +39,12 @@ const REBALANCE_LABELS = {
   quarterly: "Quarterly rebalance",
   annual: "Annual rebalance",
 };
+const MONTH_NAMES = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const HEATMAP_MONTH_SCALE_PCT = 5;
+const HEATMAP_ANNUAL_SCALE_PCT = 20;
 
 /* ------------------------------------------------------------------ */
 /* DOM                                                                 */
@@ -78,6 +84,15 @@ const dom = {
   legend: $("#legend"),
   showAll: $("#show-all-btn"),
   download: $("#download-csv"),
+  heatmapPanel: $("#heatmap-panel"),
+  heatmapSubtitle: $("#heatmap-subtitle"),
+  heatmapSelect: $("#heatmap-series"),
+  heatmapWrap: $("#heatmap-wrap"),
+  heatmapTable: $("#heatmap-table"),
+  heatmapHead: $("#heatmap-head"),
+  heatmapBody: $("#heatmap-body"),
+  heatmapTooltip: $("#heatmap-tooltip"),
+  heatmapEmpty: $("#heatmap-empty"),
   metricsBody: $("#metrics-tbody"),
   dialog: $("#editor-dialog"),
   form: $("#editor-form"),
@@ -123,6 +138,8 @@ const state = {
   uiError: null,
   editor: null,
   chartGeometry: null,
+  heatmapSeriesId: null,
+  heatmapCells: new Map(),
   hoverIndex: null,
   refreshTimer: null,
   toastTimer: null,
@@ -209,6 +226,11 @@ function compactNumber(value) {
     return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   }
   return `${Math.round(value)}`;
+}
+
+function fmtMoneyCompact(value) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `$${compactNumber(value)}`;
 }
 
 function fmtAxisValue(value, mode, step) {
@@ -751,9 +773,12 @@ function bindEvents() {
   });
   dom.download.addEventListener("click", downloadCsv);
   dom.metricsBody.addEventListener("change", onMetricsStrategyChange);
+  dom.heatmapSelect.addEventListener("change", onHeatmapSeriesChange);
 
   dom.chart.addEventListener("pointermove", onChartPointerMove);
   dom.chart.addEventListener("pointerleave", hideHover);
+  dom.heatmapWrap.addEventListener("mousemove", onHeatmapPointerMove);
+  dom.heatmapWrap.addEventListener("mouseleave", hideHeatmapTooltip);
 
   if (typeof ResizeObserver !== "undefined") {
     let frame = null;
@@ -901,6 +926,7 @@ function setLoading(loading) {
   state.loading = loading;
   dom.chartPanel.classList.toggle("is-loading", loading);
   dom.chartWrap.setAttribute("aria-busy", String(loading));
+  dom.heatmapWrap.classList.toggle("is-loading", loading);
 }
 
 async function refresh() {
@@ -927,6 +953,7 @@ async function refresh() {
   state.uiError = null;
   setLoading(true);
   updateChartSubtitle();
+  updateHeatmapSubtitle();
 
   const payload = {
     start: state.range.start,
@@ -1166,8 +1193,10 @@ function renderAll() {
   renderMetricsTable();
   updateRangeNote();
   updateChartSubtitle();
+  updateHeatmapSubtitle();
   updateDownloadButton();
   drawChart();
+  renderHeatmap();
 }
 
 function renderAlerts() {
@@ -1337,7 +1366,10 @@ function renderLegend() {
 function onLegendClick(event) {
   const button = event.target.closest("button[data-series-id]");
   if (!button || !state.result) return;
-  const id = button.dataset.seriesId;
+  toggleSeriesVisibility(button.dataset.seriesId);
+}
+
+function toggleSeriesVisibility(id) {
   if (state.hiddenIds.has(id)) state.hiddenIds.delete(id);
   else state.hiddenIds.add(id);
   renderLegend();
@@ -1496,7 +1528,34 @@ function updateChartSubtitle() {
     range.effective_end
   )} · ${count} series · ${nf.format(range.trading_days || 0)} trading days · ${
     state.result.mode_label
-  }`;
+  } · value (upper) / drawdown (lower)`;
+}
+
+function updateHeatmapSubtitle() {
+  if (state.uiError) {
+    dom.heatmapSubtitle.textContent = "Fix the date range to compare.";
+    return;
+  }
+  if (!state.result) {
+    if (state.loading) {
+      dom.heatmapSubtitle.textContent = "Calculating…";
+    } else if (state.activeIds.size === 0) {
+      dom.heatmapSubtitle.textContent = "Select one or more baskets to begin.";
+    } else {
+      dom.heatmapSubtitle.textContent = "Choose a date range and update the comparison.";
+    }
+    return;
+  }
+  const series =
+    (state.result.series || []).find((item) => item.id === state.heatmapSeriesId) ||
+    (state.result.series || [])[0];
+  if (!series) {
+    dom.heatmapSubtitle.textContent = "No chartable baskets";
+    return;
+  }
+  dom.heatmapSubtitle.textContent = `${series.name} · ${strategyShortName(
+    series.strategy
+  )} · monthly and annual returns from actual portfolio values`;
 }
 
 function updateDownloadButton() {
@@ -1557,7 +1616,7 @@ function drawChart() {
   state.chartGeometry = null;
 
   const width = Math.max(320, Math.floor(dom.chartWrap.clientWidth));
-  const height = Math.max(260, Math.floor(dom.chartWrap.clientHeight));
+  const height = Math.max(320, Math.floor(dom.chartWrap.clientHeight));
   dom.chart.setAttribute("viewBox", `0 0 ${width} ${height}`);
 
   const result = state.result;
@@ -1581,14 +1640,19 @@ function drawChart() {
 
   const margin =
     width < 620
-      ? { top: 14, right: 14, bottom: 34, left: 52 }
-      : { top: 16, right: 22, bottom: 36, left: 66 };
+      ? { top: 12, right: 46, bottom: 32, left: 52 }
+      : { top: 16, right: 54, bottom: 36, left: 66 };
   const plotWidth = width - margin.left - margin.right;
   const plotHeight = height - margin.top - margin.bottom;
-  if (plotWidth < 40 || plotHeight < 40) {
+  if (plotWidth < 40 || plotHeight < 140) {
     showChartEmpty();
     return;
   }
+  const plotTop = margin.top;
+  const plotBottom = margin.top + plotHeight;
+  const splitY = plotTop + plotHeight * 0.62;
+  const upperHeight = splitY - plotTop;
+  const lowerHeight = plotBottom - splitY;
 
   let min = Infinity;
   let max = -Infinity;
@@ -1608,20 +1672,36 @@ function drawChart() {
     min = Math.min(min, 0);
     max = Math.max(max, 0);
   }
-  const scale = niceScale(min, max, 5);
+  const upperScale = niceScale(min, max, 5);
+  const yValue = (value) =>
+    plotTop +
+    ((upperScale.max - value) / (upperScale.max - upperScale.min)) * upperHeight;
+
+  let minDrawdown = 0;
+  visibleSeries.forEach((series) => {
+    (series.drawdowns || []).forEach((value) => {
+      if (value != null && Number.isFinite(value)) {
+        minDrawdown = Math.min(minDrawdown, value * 100);
+      }
+    });
+  });
+  if (minDrawdown >= 0) minDrawdown = -1;
+  const lowerScale = niceScale(minDrawdown, 0, 4);
+  const yDrawdown = (value) =>
+    splitY +
+    ((lowerScale.max - value) / (lowerScale.max - lowerScale.min)) * lowerHeight;
+
   const dates = result.dates;
   const n = dates.length;
   const xAt = (index) =>
     margin.left + (n <= 1 ? plotWidth / 2 : (index / (n - 1)) * plotWidth);
-  const yAt = (value) =>
-    margin.top + ((scale.max - value) / (scale.max - scale.min)) * plotHeight;
 
   const grid = svgEl("g", { class: "chart-grid" });
   const axis = svgEl("g", { class: "chart-axis" });
 
-  scale.ticks.forEach((tick) => {
-    const y = yAt(tick);
-    if (y < margin.top - 0.5 || y > margin.top + plotHeight + 0.5) return;
+  upperScale.ticks.forEach((tick) => {
+    const y = yValue(tick);
+    if (y < plotTop - 0.5 || y > splitY + 0.5) return;
     grid.appendChild(
       svgEl("line", {
         x1: margin.left,
@@ -1641,7 +1721,34 @@ function drawChart() {
           "text-anchor": "end",
           class: "chart-axis-text",
         },
-        fmtAxisValue(tick, result.mode, scale.step)
+        fmtAxisValue(tick, result.mode, upperScale.step)
+      )
+    );
+  });
+
+  lowerScale.ticks.forEach((tick) => {
+    const y = yDrawdown(tick);
+    if (y < splitY - 0.5 || y > plotBottom + 0.5) return;
+    grid.appendChild(
+      svgEl("line", {
+        x1: margin.left,
+        x2: margin.left + plotWidth,
+        y1: y,
+        y2: y,
+        class: "chart-grid-line",
+      })
+    );
+    axis.appendChild(
+      svgEl(
+        "text",
+        {
+          x: margin.left + plotWidth + 10,
+          y,
+          dy: "0.32em",
+          "text-anchor": "start",
+          class: "chart-axis-text",
+        },
+        fmtAxisValue(tick, "pct", lowerScale.step)
       )
     );
   });
@@ -1653,7 +1760,6 @@ function drawChart() {
   for (let k = 0; k < tickCount; k += 1) {
     tickIndices.add(Math.round((k * (n - 1)) / Math.max(1, tickCount - 1)));
   }
-
   const usedXLabels = new Set();
   [...tickIndices]
     .sort((a, b) => a - b)
@@ -1663,8 +1769,8 @@ function drawChart() {
         svgEl("line", {
           x1: x,
           x2: x,
-          y1: margin.top,
-          y2: margin.top + plotHeight,
+          y1: plotTop,
+          y2: plotBottom,
           class: "chart-grid-line",
         })
       );
@@ -1699,18 +1805,6 @@ function drawChart() {
 
   dom.chart.appendChild(grid);
 
-  if (result.mode === "pct" && scale.min <= 0 && scale.max >= 0) {
-    dom.chart.appendChild(
-      svgEl("line", {
-        x1: margin.left,
-        x2: margin.left + plotWidth,
-        y1: yAt(0),
-        y2: yAt(0),
-        class: "chart-zero-line",
-      })
-    );
-  }
-
   visibleSeries.forEach((series) => {
     let path = "";
     let started = false;
@@ -1720,7 +1814,7 @@ function drawChart() {
         return;
       }
       const command = started ? "L" : "M";
-      path += `${command}${xAt(index).toFixed(2)},${yAt(value).toFixed(2)}`;
+      path += `${command}${xAt(index).toFixed(2)},${yValue(value).toFixed(2)}`;
       started = true;
     });
     if (!path) return;
@@ -1735,12 +1829,90 @@ function drawChart() {
     dom.chart.appendChild(line);
   });
 
-  dom.chart.appendChild(axis);
+  visibleSeries.forEach((series) => {
+    const points = [];
+    (series.drawdowns || []).forEach((value, index) => {
+      if (value == null || !Number.isFinite(value)) return;
+      points.push({ x: xAt(index), y: yDrawdown(value * 100) });
+    });
+    if (!points.length) return;
+    let areaPath = `M${points[0].x.toFixed(2)},${splitY.toFixed(2)}`;
+    points.forEach((point) => {
+      areaPath += ` L${point.x.toFixed(2)},${point.y.toFixed(2)}`;
+    });
+    areaPath += ` L${points[points.length - 1].x.toFixed(2)},${splitY.toFixed(2)} Z`;
+    dom.chart.appendChild(
+      svgEl("path", {
+        d: areaPath,
+        fill: series.color,
+        "fill-opacity": 0.16,
+        class: "drawdown-area",
+        "pointer-events": "none",
+      })
+    );
+  });
 
+  visibleSeries.forEach((series) => {
+    const points = [];
+    (series.drawdowns || []).forEach((value, index) => {
+      if (value == null || !Number.isFinite(value)) return;
+      points.push({ x: xAt(index), y: yDrawdown(value * 100) });
+    });
+    if (!points.length) return;
+    const linePath = points
+      .map(
+        (point, index) =>
+          `${index ? "L" : "M"}${point.x.toFixed(2)},${point.y.toFixed(2)}`
+      )
+      .join(" ");
+    dom.chart.appendChild(
+      svgEl("path", {
+        d: linePath,
+        stroke: series.color,
+        "stroke-width": 1.8,
+        class: "drawdown-line",
+        "pointer-events": "none",
+      })
+    );
+  });
+
+  visibleSeries.forEach((series) => {
+    const maxDrawdown = series.metrics?.max_drawdown_pct;
+    const troughDate = series.metrics?.max_drawdown_trough_date;
+    if (!Number.isFinite(maxDrawdown) || maxDrawdown >= -1e-9 || !troughDate) return;
+    const index = dates.indexOf(troughDate);
+    if (index < 0) return;
+    const drawdown = series.drawdowns?.[index];
+    if (drawdown == null || !Number.isFinite(drawdown)) return;
+    const marker = svgEl("circle", {
+      cx: xAt(index),
+      cy: yDrawdown(drawdown * 100),
+      r: 3.6,
+      fill: series.color,
+      stroke: "#ffffff",
+      "stroke-width": 1.5,
+      class: "drawdown-max-marker",
+    });
+    marker.appendChild(
+      svgEl("title", {}, `Max drawdown ${fmtPct(maxDrawdown)} on ${formatDate(troughDate)}`)
+    );
+    dom.chart.appendChild(marker);
+  });
+
+  dom.chart.appendChild(
+    svgEl("line", {
+      x1: margin.left,
+      x2: margin.left + plotWidth,
+      y1: splitY,
+      y2: splitY,
+      class: "chart-zero-line",
+    })
+  );
+  dom.chart.appendChild(axis);
   dom.chart.appendChild(
     svgEl("rect", {
       x: margin.left,
-      y: margin.top,
+      y: plotTop,
       width: plotWidth,
       height: plotHeight,
       fill: "transparent",
@@ -1755,12 +1927,17 @@ function drawChart() {
     margin,
     plotWidth,
     plotHeight,
-    scale,
+    plotTop,
+    plotBottom,
+    splitY,
+    upperScale,
+    lowerScale,
     dates,
     series: visibleSeries,
     mode: result.mode,
     xAt,
-    yAt,
+    yValue,
+    yDrawdown,
   };
 }
 
@@ -1774,7 +1951,7 @@ function showChartEmpty() {
   }
   if (!state.activeIds.size) {
     dom.chartEmpty.innerHTML =
-      "<strong>No baskets selected</strong><span>Select one or more index baskets to compare their cumulative returns.</span>";
+      "<strong>No baskets selected</strong><span>Select one or more index baskets to compare their cumulative returns and drawdowns.</span>";
     return;
   }
   if (state.uiError) {
@@ -1843,6 +2020,14 @@ function showHover(index) {
             exposure >= 0.999 ? "is-invested" : exposure <= 0.001 ? "is-cash" : ""
           }">${exposureLabel}</div>`
         : "";
+      const drawdown = series.drawdowns?.[index];
+      const peak = series.drawdown_peaks?.[index];
+      const drawdownLine =
+        drawdown != null && Number.isFinite(drawdown)
+          ? `<div class="tt-return">Drawdown ${fmtPct(
+              drawdown * 100
+            )}</div><div class="tt-return">Peak ${fmtMoneyCompact(peak)}</div>`
+          : "";
       return `
         <div class="tt-row">
           <span class="series-dot" style="--c:${series.color}"></span>
@@ -1856,6 +2041,7 @@ function showHover(index) {
             <div class="tt-amount">${fmtDisplayValue(value, geometry.mode)}</div>
             ${returnLine}
             ${positionLine}
+            ${drawdownLine}
           </div>
         </div>`;
     })
@@ -1875,24 +2061,37 @@ function showHover(index) {
     svgEl("line", {
       x1: x,
       x2: x,
-      y1: geometry.margin.top,
-      y2: geometry.margin.top + geometry.plotHeight,
+      y1: geometry.plotTop,
+      y2: geometry.plotBottom,
       class: "chart-hover-line",
     })
   );
 
   geometry.series.forEach((series) => {
     const value = series.values[index];
-    if (value == null || !Number.isFinite(value)) return;
-    group.appendChild(
-      svgEl("circle", {
-        cx: x,
-        cy: geometry.yAt(value),
-        r: 4.2,
-        fill: series.color,
-        class: "chart-hover-dot",
-      })
-    );
+    if (value != null && Number.isFinite(value)) {
+      group.appendChild(
+        svgEl("circle", {
+          cx: x,
+          cy: geometry.yValue(value),
+          r: 4.2,
+          fill: series.color,
+          class: "chart-hover-dot",
+        })
+      );
+    }
+    const drawdown = series.drawdowns?.[index];
+    if (drawdown != null && Number.isFinite(drawdown)) {
+      group.appendChild(
+        svgEl("circle", {
+          cx: x,
+          cy: geometry.yDrawdown(drawdown * 100),
+          r: 3.4,
+          fill: series.color,
+          class: "chart-hover-dot",
+        })
+      );
+    }
   });
 
   dom.chart.appendChild(group);
@@ -1924,6 +2123,209 @@ function hideHover() {
   if (existing) existing.remove();
   dom.chartTooltip.hidden = true;
   state.hoverIndex = null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Monthly returns heatmap                                             */
+/* ------------------------------------------------------------------ */
+function heatmapColor(pct, scaleMax) {
+  if (!Number.isFinite(pct)) return "transparent";
+  const magnitude = Math.min(1, Math.abs(pct) / scaleMax);
+  if (magnitude < 1e-6) return "var(--surface-2)";
+  const alpha = (0.08 + magnitude * 0.52).toFixed(3);
+  return pct > 0
+    ? `rgba(22, 163, 74, ${alpha})`
+    : `rgba(220, 38, 38, ${alpha})`;
+}
+
+function renderHeatmap() {
+  hideHeatmapTooltip();
+  const result = state.result;
+  const seriesList = result?.series || [];
+  if (!result || seriesList.length === 0) {
+    dom.heatmapSelect.innerHTML = "";
+    dom.heatmapSelect.disabled = true;
+    dom.heatmapTable.hidden = true;
+    dom.heatmapHead.innerHTML = "";
+    dom.heatmapBody.innerHTML = "";
+    dom.heatmapEmpty.hidden = false;
+    dom.heatmapEmpty.innerHTML = result
+      ? "<strong>No chartable baskets</strong><span>Review the calculation notes under Summary metrics.</span>"
+      : state.loading
+        ? "<strong>Calculating…</strong><span>Loading portfolio values.</span>"
+        : "<strong>No monthly returns yet</strong><span>Choose baskets and a date range, then update the comparison.</span>";
+    state.heatmapCells = new Map();
+    updateHeatmapSubtitle();
+    return;
+  }
+
+  if (!seriesList.some((series) => series.id === state.heatmapSeriesId)) {
+    state.heatmapSeriesId = seriesList[0].id;
+  }
+  dom.heatmapSelect.innerHTML = seriesList
+    .map(
+      (series) =>
+        `<option value="${escapeHtml(series.id)}">${escapeHtml(
+          series.name
+        )} · ${escapeHtml(strategyShortName(series.strategy))}</option>`
+    )
+    .join("");
+  dom.heatmapSelect.value = state.heatmapSeriesId;
+  dom.heatmapSelect.disabled = false;
+
+  const series =
+    seriesList.find((item) => item.id === state.heatmapSeriesId) || seriesList[0];
+  const monthly = Array.isArray(series.monthly_returns)
+    ? series.monthly_returns
+    : [];
+  const annual = Array.isArray(series.annual_returns) ? series.annual_returns : [];
+  if (monthly.length === 0 && annual.length === 0) {
+    dom.heatmapTable.hidden = true;
+    dom.heatmapEmpty.hidden = false;
+    dom.heatmapEmpty.innerHTML =
+      "<strong>No monthly returns</strong><span>This basket has no monthly return history in the selected range.</span>";
+    state.heatmapCells = new Map();
+    updateHeatmapSubtitle();
+    return;
+  }
+
+  const years = new Map();
+  monthly.forEach((entry) => {
+    if (!years.has(entry.year)) {
+      years.set(entry.year, { months: new Map(), annual: null });
+    }
+    years.get(entry.year).months.set(entry.month, entry);
+  });
+  annual.forEach((entry) => {
+    if (!years.has(entry.year)) {
+      years.set(entry.year, { months: new Map(), annual: null });
+    }
+    years.get(entry.year).annual = entry;
+  });
+  const sortedYears = [...years.keys()].sort((a, b) => a - b);
+  const cells = new Map();
+  const rows = [];
+
+  dom.heatmapHead.innerHTML = `
+    <tr>
+      <th class="heatmap-year-head" scope="col">Year</th>
+      ${MONTH_NAMES.map((month) => `<th scope="col">${month}</th>`).join("")}
+      <th scope="col">Annual</th>
+    </tr>`;
+
+  sortedYears.forEach((year) => {
+    const data = years.get(year);
+    let row = `<tr><td class="heatmap-year">${year}</td>`;
+    for (let month = 1; month <= 12; month += 1) {
+      const entry = data.months.get(month);
+      if (!entry) {
+        row += '<td class="heatmap-cell is-empty" aria-hidden="true"></td>';
+        continue;
+      }
+      const key = `${year}-${month}`;
+      cells.set(key, { entry, annual: false, series });
+      const partial = Boolean(entry.partial);
+      const label = `${MONTH_NAMES[month - 1]} ${year}: ${fmtPct(
+        entry.return_pct,
+        2
+      )}, beginning ${fmtMoney(entry.start_value)}, ending ${fmtMoney(
+        entry.end_value
+      )}${partial ? ", partial period" : ""}`;
+      row += `
+        <td
+          class="heatmap-cell${partial ? " is-partial" : ""}"
+          style="background:${heatmapColor(entry.return_pct, HEATMAP_MONTH_SCALE_PCT)}"
+          data-heatmap-key="${key}"
+          aria-label="${escapeHtml(label)}"
+        >${fmtPct(entry.return_pct, 1)}${
+          partial ? '<span class="heatmap-partial" aria-hidden="true">*</span>' : ""
+        }</td>`;
+    }
+
+    if (data.annual) {
+      const entry = data.annual;
+      const key = `${year}-annual`;
+      cells.set(key, { entry, annual: true, series });
+      const partial = Boolean(entry.partial);
+      const label = `${year} annual: ${fmtPct(entry.return_pct, 2)}, beginning ${fmtMoney(
+        entry.start_value
+      )}, ending ${fmtMoney(entry.end_value)}${partial ? ", partial period" : ""}`;
+      row += `
+        <td
+          class="heatmap-cell heatmap-annual${partial ? " is-partial" : ""}"
+          style="background:${heatmapColor(entry.return_pct, HEATMAP_ANNUAL_SCALE_PCT)}"
+          data-heatmap-key="${key}"
+          aria-label="${escapeHtml(label)}"
+        >${fmtPct(entry.return_pct, 1)}${
+          partial ? '<span class="heatmap-partial" aria-hidden="true">*</span>' : ""
+        }</td>`;
+    } else {
+      row += '<td class="heatmap-cell is-empty" aria-hidden="true"></td>';
+    }
+    row += "</tr>";
+    rows.push(row);
+  });
+
+  dom.heatmapBody.innerHTML = rows.join("");
+  dom.heatmapTable.hidden = false;
+  dom.heatmapEmpty.hidden = true;
+  state.heatmapCells = cells;
+  updateHeatmapSubtitle();
+}
+
+function onHeatmapSeriesChange() {
+  state.heatmapSeriesId = dom.heatmapSelect.value;
+  renderHeatmap();
+}
+
+function onHeatmapPointerMove(event) {
+  const cell = event.target.closest("td[data-heatmap-key]");
+  if (!cell) {
+    hideHeatmapTooltip();
+    return;
+  }
+  const data = state.heatmapCells.get(cell.dataset.heatmapKey);
+  if (!data) {
+    hideHeatmapTooltip();
+    return;
+  }
+  const { entry, annual, series } = data;
+  const period = annual
+    ? `${entry.year}`
+    : `${MONTH_NAMES[entry.month - 1]} ${entry.year}`;
+  const returnLabel = annual ? "Annual return" : "Monthly return";
+  dom.heatmapTooltip.innerHTML = `
+    <div class="tt-date">${period}</div>
+    <div class="tt-sub">${escapeHtml(series.name)} · ${escapeHtml(
+      strategyShortName(series.strategy)
+    )}</div>
+    <div class="heatmap-tt-grid">
+      <span>${returnLabel}</span><strong>${fmtPct(entry.return_pct, 2)}</strong>
+      <span>Beginning value</span><strong>${fmtMoney(entry.start_value)}</strong>
+      <span>Ending value</span><strong>${fmtMoney(entry.end_value)}</strong>
+      <span>Partial period</span><strong>${entry.partial ? "Yes" : "No"}</strong>
+    </div>`;
+  dom.heatmapTooltip.hidden = false;
+
+  const wrapRect = dom.heatmapWrap.getBoundingClientRect();
+  const cellRect = cell.getBoundingClientRect();
+  const tooltipWidth = dom.heatmapTooltip.offsetWidth;
+  let left = cellRect.right - wrapRect.left + 8;
+  if (left + tooltipWidth > wrapRect.width - 8) {
+    left = cellRect.left - wrapRect.left - tooltipWidth - 8;
+  }
+  left = Math.max(8, Math.min(left, Math.max(8, wrapRect.width - tooltipWidth - 8)));
+  let top = cellRect.top - wrapRect.top;
+  top = Math.max(
+    8,
+    Math.min(top, Math.max(8, wrapRect.height - dom.heatmapTooltip.offsetHeight - 8))
+  );
+  dom.heatmapTooltip.style.left = `${left}px`;
+  dom.heatmapTooltip.style.top = `${top}px`;
+}
+
+function hideHeatmapTooltip() {
+  dom.heatmapTooltip.hidden = true;
 }
 
 /* ------------------------------------------------------------------ */
