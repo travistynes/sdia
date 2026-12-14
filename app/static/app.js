@@ -1073,11 +1073,10 @@ function renderBasketList() {
             <span class="basket-meta">
               <span class="basket-color" style="--c:${colorOf(basket)}"></span>
               <span class="basket-meta-text">
-                ${included} stock${included === 1 ? "" : "s"} · ${weighting} · ${escapeHtml(
-                  strategy
-                )}
+                ${included} stock${included === 1 ? "" : "s"} · ${weighting}
               </span>
             </span>
+            <span class="basket-strategy">${escapeHtml(strategy)}</span>
           </button>
           <div class="basket-actions">
             <button type="button" data-action="duplicate" title="Duplicate basket">Copy</button>
@@ -1835,27 +1834,29 @@ function showHover(index) {
             : exposure <= 0.001
               ? "Cash"
               : `${(exposure * 100).toFixed(0)}% invested`;
-      const secondaryParts = [];
-      if (exposureLabel) {
-        secondaryParts.push(
-          `<span class="tt-state ${
+      const returnLine =
+        ret != null && geometry.mode !== "pct"
+          ? `<div class="tt-return">${fmtPct(ret)}</div>`
+          : "";
+      const positionLine = exposureLabel
+        ? `<div class="tt-position ${
             exposure >= 0.999 ? "is-invested" : exposure <= 0.001 ? "is-cash" : ""
-          }">${exposureLabel}</span>`
-        );
-      }
-      if (ret != null && geometry.mode !== "pct") {
-        secondaryParts.push(fmtPct(ret));
-      }
-      const secondary = secondaryParts.length
-        ? `<div class="tt-return">${secondaryParts.join(" · ")}</div>`
+          }">${exposureLabel}</div>`
         : "";
       return `
         <div class="tt-row">
           <span class="series-dot" style="--c:${series.color}"></span>
-          <span class="tt-name">${escapeHtml(series.name)} <span class="tt-strategy">${escapeHtml(
-            strategyShortName(series.strategy)
-          )}</span></span>
-          <div class="tt-value">${fmtDisplayValue(value, geometry.mode)}${secondary}</div>
+          <span class="tt-name">
+            <span class="tt-name-text">${escapeHtml(series.name)}</span>
+            <span class="tt-strategy">${escapeHtml(
+              strategyShortName(series.strategy)
+            )}</span>
+          </span>
+          <div class="tt-value">
+            <div class="tt-amount">${fmtDisplayValue(value, geometry.mode)}</div>
+            ${returnLine}
+            ${positionLine}
+          </div>
         </div>`;
     })
     .join("");
