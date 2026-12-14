@@ -850,6 +850,7 @@ button:focus-visible {
 }
 
 .metric-head h3 {
+  min-width: 0;
   overflow: hidden;
   font-size: 13px;
   font-weight: 650;
@@ -858,7 +859,7 @@ button:focus-visible {
 }
 
 .metric-badge {
-  margin-left: auto;
+  flex: 0 0 auto;
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--surface-3);
