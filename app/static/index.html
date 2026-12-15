@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261214g" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261214i" />
   </head>
   <body>
     <header class="app-header">
@@ -161,7 +161,7 @@
               <svg
                 id="chart"
                 role="img"
-                aria-label="Cumulative value and drawdown comparison chart"
+                aria-label="Cumulative value and drawdown comparison chart; drag to zoom to a date range"
               ></svg>
               <div class="chart-tooltip" id="chart-tooltip" hidden></div>
               <div class="chart-empty" id="chart-empty" hidden></div>
@@ -174,8 +174,9 @@
               the index level. Strategy signals use completed basket returns and are
               applied from the next trading day. Cumulative segments below the
               $10,000 starting value use a lighter shade; the dashed line marks that
-              break-even level. These are not official benchmark indices. Missing
-              prices are carried forward after entry.
+              break-even level. Drag across the chart to zoom to a date range.
+              These are not official benchmark indices. Missing prices are carried
+              forward after entry.
             </p>
           </section>
 
@@ -416,6 +417,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261214g"></script>
+    <script src="/static/app.js?v=20261214i"></script>
   </body>
 </html>

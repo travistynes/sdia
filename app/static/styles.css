@@ -2775,6 +2775,21 @@ select:disabled {
   stroke: var(--grid);
 }
 
+#chart {
+  cursor: crosshair;
+}
+
+.chart-wrap {
+  user-select: none;
+}
+
+.chart-zoom-selection {
+  fill: rgba(79, 140, 255, 0.18);
+  stroke: rgba(79, 140, 255, 0.65);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
 .chart-zero-line {
   stroke: var(--grid-strong);
 }

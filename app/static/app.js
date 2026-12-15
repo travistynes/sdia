@@ -144,12 +144,14 @@ const state = {
   activeIds: new Set(),
   hiddenIds: new Set(),
   range: { start: null, end: null },
+  activePreset: null,
   result: null,
   requestSeq: 0,
   loading: false,
   uiError: null,
   editor: null,
   chartGeometry: null,
+  chartDrag: null,
   heatmapSeriesId: null,
   heatmapCells: new Map(),
   hoverIndex: null,
@@ -389,8 +391,9 @@ function presetRange(preset) {
   if (!state.meta) return { start: state.range.start, end: state.range.end };
   const min = state.meta.date_min;
   const max = state.meta.date_max;
+  // Quick ranges always anchor to the latest available data date.
   if (preset === "max") return { start: min, end: max };
-  const end = clampIso(state.range.end || max, min, max);
+  const end = max;
   if (preset === "ytd") {
     return { start: clampIso(startOfYear(end), min, max), end };
   }
@@ -585,6 +588,7 @@ async function loadMarketData({ preserve = false } = {}) {
     }
   }
   state.range = { start, end };
+  state.activePreset = previous ? previous.activePreset : null;
   dom.start.value = start;
   dom.end.value = end;
 
@@ -829,6 +833,9 @@ function bindEvents() {
 
   dom.chart.addEventListener("pointermove", onChartPointerMove);
   dom.chart.addEventListener("pointerleave", hideHover);
+  dom.chart.addEventListener("pointerdown", onChartPointerDown);
+  dom.chart.addEventListener("pointerup", onChartPointerUp);
+  dom.chart.addEventListener("pointercancel", onChartPointerCancel);
   dom.heatmapWrap.addEventListener("mousemove", onHeatmapPointerMove);
   dom.heatmapWrap.addEventListener("mouseleave", hideHeatmapTooltip);
 
@@ -1061,6 +1068,7 @@ function onDateInput() {
   if (dom.start.value !== start) dom.start.value = start;
   if (dom.end.value !== end) dom.end.value = end;
   state.range = { start, end };
+  state.activePreset = null;
   updatePresetState();
   updateRangeNote();
 
@@ -1082,6 +1090,7 @@ function applyPreset(preset) {
   dom.start.value = range.start;
   dom.end.value = range.end;
   state.range = { ...range };
+  state.activePreset = preset;
   state.uiError = null;
   updatePresetState();
   updateRangeNote();
@@ -1090,12 +1099,26 @@ function applyPreset(preset) {
 }
 
 function updatePresetState() {
-  $$("button[data-preset]", dom.presets).forEach((button) => {
+  const buttons = $$("button[data-preset]", dom.presets);
+  if (!buttons.length) return;
+  const matches = (button) => {
     const range = presetRange(button.dataset.preset);
-    button.classList.toggle(
-      "is-active",
-      range.start === state.range.start && range.end === state.range.end
+    return range.start === state.range.start && range.end === state.range.end;
+  };
+  let active = null;
+  if (state.activePreset) {
+    const button = buttons.find(
+      (candidate) => candidate.dataset.preset === state.activePreset
     );
+    active = button && matches(button) ? state.activePreset : null;
+  }
+  if (!active) {
+    const matching = buttons.filter(matches);
+    active = matching.length ? matching[matching.length - 1].dataset.preset : null;
+  }
+  state.activePreset = active;
+  buttons.forEach((button) => {
+    button.classList.toggle("is-active", button.dataset.preset === active);
   });
 }
 
@@ -1734,6 +1757,7 @@ function splitCumulativePaths(values, xAt, yValue, baseline) {
 }
 
 function drawChart() {
+  cancelChartDrag();
   hideHover();
   dom.chart.innerHTML = "";
   state.chartGeometry = null;
@@ -2120,12 +2144,147 @@ function showChartEmpty() {
     "<strong>No comparison yet</strong><span>Choose baskets and a date range, then update the comparison.</span>";
 }
 
+function chartIndexFromSvgX(geometry, svgX) {
+  const ratio = (svgX - geometry.margin.left) / geometry.plotWidth;
+  return Math.max(
+    0,
+    Math.min(
+      geometry.dates.length - 1,
+      Math.round(ratio * (geometry.dates.length - 1))
+    )
+  );
+}
+
+function updateChartZoomSelection(startX, currentX) {
+  const geometry = state.chartGeometry;
+  if (!geometry) return;
+  const selection = $(".chart-zoom-selection", dom.chart);
+  if (!selection) return;
+  const left = Math.max(geometry.margin.left, Math.min(startX, currentX));
+  const right = Math.min(
+    geometry.margin.left + geometry.plotWidth,
+    Math.max(startX, currentX)
+  );
+  selection.setAttribute("x", left.toFixed(2));
+  selection.setAttribute("width", Math.max(0, right - left).toFixed(2));
+}
+
+function cancelChartDrag() {
+  const drag = state.chartDrag;
+  const selection = $(".chart-zoom-selection", dom.chart);
+  if (selection) selection.remove();
+  if (
+    drag &&
+    typeof dom.chart.hasPointerCapture === "function" &&
+    dom.chart.hasPointerCapture(drag.pointerId)
+  ) {
+    try {
+      dom.chart.releasePointerCapture(drag.pointerId);
+    } catch {
+      /* ignore */
+    }
+  }
+  state.chartDrag = null;
+}
+
+function onChartPointerDown(event) {
+  if (event.button !== 0 || state.loading || state.chartDrag) return;
+  const geometry = state.chartGeometry;
+  if (!geometry) return;
+  const rect = dom.chart.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+  const svgX = (event.clientX - rect.left) * (geometry.width / rect.width);
+  const svgY = (event.clientY - rect.top) * (geometry.height / rect.height);
+  if (
+    svgX < geometry.margin.left ||
+    svgX > geometry.margin.left + geometry.plotWidth ||
+    svgY < geometry.plotTop ||
+    svgY > geometry.plotBottom
+  ) {
+    return;
+  }
+  state.chartDrag = {
+    pointerId: event.pointerId,
+    startX: svgX,
+    currentX: svgX,
+    dragging: false,
+  };
+  try {
+    dom.chart.setPointerCapture(event.pointerId);
+  } catch {
+    /* pointer capture is a progressive enhancement */
+  }
+  event.preventDefault();
+}
+
+function onChartPointerUp(event) {
+  const drag = state.chartDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  const geometry = state.chartGeometry;
+  const rect = dom.chart.getBoundingClientRect();
+  const svgX =
+    geometry && rect.width && rect.height
+      ? (event.clientX - rect.left) * (geometry.width / rect.width)
+      : drag.currentX;
+  const startX = drag.startX;
+  const wasDragging = drag.dragging;
+  cancelChartDrag();
+  if (!geometry || !wasDragging) return;
+
+  const startIndex = chartIndexFromSvgX(geometry, startX);
+  const endIndex = chartIndexFromSvgX(geometry, svgX);
+  const leftIndex = Math.min(startIndex, endIndex);
+  const rightIndex = Math.max(startIndex, endIndex);
+  if (leftIndex >= rightIndex) return;
+
+  const startDate = geometry.dates[leftIndex];
+  const endDate = geometry.dates[rightIndex];
+  dom.start.value = startDate;
+  dom.end.value = endDate;
+  state.range = { start: startDate, end: endDate };
+  state.activePreset = null;
+  state.uiError = null;
+  updatePresetState();
+  updateRangeNote();
+  cancelScheduledRefresh();
+  refresh();
+}
+
+function onChartPointerCancel() {
+  cancelChartDrag();
+  hideHover();
+}
+
 function onChartPointerMove(event) {
   const geometry = state.chartGeometry;
   if (!geometry) return;
   const rect = dom.chart.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return;
   const svgX = (event.clientX - rect.left) * (geometry.width / rect.width);
+  if (state.chartDrag) {
+    if (state.chartDrag.pointerId !== event.pointerId) return;
+    const drag = state.chartDrag;
+    drag.currentX = svgX;
+    if (!drag.dragging && Math.abs(svgX - drag.startX) >= 5) {
+      drag.dragging = true;
+      hideHover();
+      dom.chart.appendChild(
+        svgEl("rect", {
+          class: "chart-zoom-selection",
+          x: Math.max(geometry.margin.left, Math.min(drag.startX, svgX)).toFixed(2),
+          y: geometry.plotTop,
+          width: "0",
+          height: geometry.plotHeight,
+          rx: 2,
+          "pointer-events": "none",
+        })
+      );
+    }
+    if (drag.dragging) {
+      updateChartZoomSelection(drag.startX, svgX);
+    }
+    return;
+  }
   if (
     svgX < geometry.margin.left - 8 ||
     svgX > geometry.margin.left + geometry.plotWidth + 8
@@ -2133,11 +2292,7 @@ function onChartPointerMove(event) {
     hideHover();
     return;
   }
-  const ratio = (svgX - geometry.margin.left) / geometry.plotWidth;
-  const index = Math.max(
-    0,
-    Math.min(geometry.dates.length - 1, Math.round(ratio * (geometry.dates.length - 1)))
-  );
+  const index = chartIndexFromSvgX(geometry, svgX);
   showHover(index);
 }
 

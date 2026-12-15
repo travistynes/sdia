@@ -44,12 +44,16 @@ Basket Lab lets you:
 - Pick a start/end date; the calendar can select today even if stored market data
   ends earlier, and the effective data window is reported in the chart range and
   calculation notes. **YTD is the default**, with YTD / 1Y / 3Y / 5Y / 10Y / Max
-  presets.
+  presets. Every preset resets its end date to the latest available stored data
+  date.
 - Keep the range toolbar pinned beneath the app header while scrolling; the
   index-basket sidebar remains pinned below the toolbar on wide screens.
 - Compare cumulative performance on a **growth-of-$10,000** chart; line segments
   below $10,000 use a lighter shade and a dashed line marks break-even. Summary
   cards and tooltips also show percent returns.
+- Drag horizontally across the chart to select a date span and zoom the
+  comparison to that range; the date inputs and selected-window notes update
+  automatically.
 - Review a drawdown area plot drawn in the lower region of the same chart as the
   cumulative comparison lines, sharing one x-axis. It uses each strategy's actual
   portfolio value history, has a dollar y-axis for the upper region and a
