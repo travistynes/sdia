@@ -96,6 +96,7 @@ const dom = {
   legend: $("#legend"),
   showAll: $("#show-all-btn"),
   download: $("#download-csv"),
+  detailRange: $("#detail-range"),
   heatmapPanel: $("#heatmap-panel"),
   heatmapSubtitle: $("#heatmap-subtitle"),
   heatmapSelect: $("#heatmap-series"),
@@ -143,6 +144,7 @@ const state = {
   baskets: [],
   activeIds: new Set(),
   hiddenIds: new Set(),
+  expandedSeriesIds: new Set(),
   range: { start: null, end: null },
   activePreset: null,
   result: null,
@@ -829,6 +831,8 @@ function bindEvents() {
   });
   dom.download.addEventListener("click", downloadCsv);
   dom.metricsBody.addEventListener("change", onMetricsStrategyChange);
+  dom.metricsBody.addEventListener("change", onMetricsConstituentToggle);
+  dom.metricsBody.addEventListener("click", onMetricsTableClick);
   dom.heatmapSelect.addEventListener("change", onHeatmapSeriesChange);
 
   dom.chart.addEventListener("pointermove", onChartPointerMove);
@@ -1040,6 +1044,9 @@ async function refresh() {
     state.hiddenIds = new Set(
       [...state.hiddenIds].filter((id) => validIds.has(id))
     );
+    state.expandedSeriesIds = new Set(
+      [...state.expandedSeriesIds].filter((id) => validIds.has(id))
+    );
     setLoading(false);
     renderAll();
   } catch (error) {
@@ -1131,13 +1138,25 @@ function updateRangeNote(result = state.result) {
     dom.rangeNote.textContent = "Start must be before end";
     return;
   }
-  const start = result?.range?.effective_start || state.range.start;
-  const end = result?.range?.effective_end || state.range.end;
+  const start =
+    result?.range?.window_start ||
+    result?.range?.effective_start ||
+    state.range.start;
+  const end =
+    result?.range?.window_end ||
+    result?.range?.effective_end ||
+    state.range.end;
   let text = `${formatDate(start)} → ${formatDate(end)}`;
   if (result?.range?.trading_days) {
     text += ` · ${nf.format(result.range.trading_days)} trading days`;
   }
   dom.rangeNote.textContent = text;
+  const baseline = result?.range?.baseline_date;
+  dom.rangeNote.title = baseline
+    ? `Returns include the ${formatDate(
+        baseline
+      )} close as the baseline, so the first selected date is included.`
+    : "";
 }
 
 /* ------------------------------------------------------------------ */
@@ -1266,6 +1285,7 @@ function renderAll() {
   renderMetricCards();
   renderLegend();
   renderMetricsTable();
+  updateDetailRange();
   updateRangeNote();
   updateChartSubtitle();
   updateHeatmapSubtitle();
@@ -1297,7 +1317,7 @@ function renderMetricCards() {
         ? "Select one or more baskets to compare their returns."
         : "Choose a valid date range to calculate returns."
     }</div>`;
-    dom.metricsNote.textContent = "Per-basket strategy, return, CAGR, and drawdown";
+    dom.metricsNote.textContent = "Per-basket total/price return, CAGR, and drawdown";
     return;
   }
 
@@ -1306,6 +1326,14 @@ function renderMetricCards() {
     const metrics = series.metrics || {};
     const summary = series.weight_summary || {};
     const totalClass = (metrics.total_return_pct ?? 0) >= 0 ? "pos" : "neg";
+    const priceReturn = metrics.price_return_pct ?? null;
+    const priceClass =
+      priceReturn == null ? "muted" : priceReturn >= 0 ? "pos" : "neg";
+    const range = result.range || {};
+    const periodStart = range.window_start || metrics.start_date;
+    const periodEnd = range.window_end || metrics.end_date;
+    const returnIntervals =
+      metrics.return_intervals ?? Math.max(0, (metrics.trading_days ?? 1) - 1);
     const warningBlock = renderWarningDetails(series.warnings);
     const used = summary.included_count ?? 0;
     const requested = summary.requested_count ?? used;
@@ -1329,21 +1357,31 @@ function renderMetricCards() {
             strategyLabel
           )}</span>
         </div>
-        <div class="metric-total ${totalClass}">${fmtPct(metrics.total_return_pct)}</div>
-        <p class="metric-period">${formatDate(metrics.start_date)} → ${formatDate(
-          metrics.end_date
+        <div class="metric-total ${totalClass}">
+          ${fmtPct(metrics.total_return_pct)}
+          <span
+            class="metric-price-return ${priceClass}"
+            title="Price return excludes dividends"
+          >(${priceReturn == null ? "n/a" : fmtPct(priceReturn)})</span>
+        </div>
+        <p class="metric-period">${formatDate(periodStart)} → ${formatDate(
+          periodEnd
         )}</p>
         <dl class="metric-mini">
           <div>
             <dt>Growth of $10,000</dt>
             <dd
               class="metric-dollar"
-              title="Final value of $10,000 invested at the basket's effective start date"
+              title="Final value of $10,000 invested at the prior trading-day close"
             >${fmtMoney(metrics.final_growth_of_10000)}</dd>
           </div>
           <div>
             <dt class="metric-cagr" title="Compound Annual Growth Rate">CAGR</dt>
-            <dd title="Annualized return over the basket's effective window">
+            <dd
+              class="metric-cagr-value"
+              style="color:${cagrTextColor(metrics.cagr_pct)}"
+              title="Annualized return from the prior trading-day close through the selected end date"
+            >
               ${metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)}
             </dd>
           </div>
@@ -1364,7 +1402,7 @@ function renderMetricCards() {
           <div>
             <dt>Time invested</dt>
             <dd title="${nf.format(metrics.days_invested ?? 0)} of ${nf.format(
-              Math.max(0, (metrics.trading_days ?? 0) - 1)
+              returnIntervals
             )} return intervals">${Number(metrics.pct_time_invested ?? 0).toFixed(1)}%</dd>
           </div>
         </dl>
@@ -1477,10 +1515,212 @@ function renderTableStrategyControl(series) {
     >${options}</select>`;
 }
 
+function renderMiniCumulativeChart(series, metrics, result) {
+  const values = series.values || [];
+  const dates = result?.dates || [];
+  const valid = [];
+  values.forEach((value, index) => {
+    if (value != null && Number.isFinite(value)) valid.push(index);
+  });
+  const totalReturn = metrics.total_return_pct;
+  const returnColor = returnTextColor(totalReturn);
+  const returnLabel = totalReturn == null ? "—" : fmtPct(totalReturn);
+  if (valid.length < 2 || dates.length < 2) {
+    return `
+      <div class="constituent-chart-panel">
+        <div class="constituent-chart-title">
+          <span>Cumulative return</span>
+          <strong style="color:${returnColor}">${returnLabel}</strong>
+        </div>
+        <div class="constituent-chart-empty">Not enough data to draw this basket.</div>
+      </div>`;
+  }
+
+  const color = seriesColor(series);
+  const negativeColor = mixHexColors(color, "#ffffff", 0.45);
+  const width = 380;
+  const height = 176;
+  const margin = { top: 10, right: 10, bottom: 22, left: 10 };
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const baselineValue =
+    result.mode === "growth_10k" ? 10_000 : result.mode === "pct" ? 0 : 100;
+  const numeric = valid.map((index) => values[index]);
+  let min = Math.min(baselineValue, ...numeric);
+  let max = Math.max(baselineValue, ...numeric);
+  if (min === max) {
+    min -= 1;
+    max += 1;
+  }
+  const padding = (max - min) * 0.08;
+  min -= padding;
+  max += padding;
+  const xAt = (index) =>
+    margin.left +
+    (dates.length <= 1 ? plotWidth / 2 : (index / (dates.length - 1)) * plotWidth);
+  const yValue = (value) =>
+    margin.top + ((max - value) / (max - min)) * plotHeight;
+  const paths = splitCumulativePaths(values, xAt, yValue, baselineValue);
+  const baselineY = yValue(baselineValue);
+  const firstIndex = valid[0];
+  const lastIndex = valid[valid.length - 1];
+  const spanDays =
+    (parseIso(dates[lastIndex]) - parseIso(dates[firstIndex])) / 86_400_000;
+  const labelFor = (iso) =>
+    spanDays <= 150
+      ? fmtDayDate.format(parseIso(iso))
+      : fmtMonthYear.format(parseIso(iso));
+
+  let areaPath = `M${xAt(firstIndex).toFixed(1)},${baselineY.toFixed(1)}`;
+  valid.forEach((index) => {
+    areaPath += ` L${xAt(index).toFixed(1)},${yValue(values[index]).toFixed(1)}`;
+  });
+  areaPath += ` L${xAt(lastIndex).toFixed(1)},${baselineY.toFixed(1)} Z`;
+
+  return `
+    <div class="constituent-chart-panel">
+      <div class="constituent-chart-title">
+        <span>Cumulative return</span>
+        <strong style="color:${returnColor}">${returnLabel}</strong>
+      </div>
+      <svg class="constituent-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Cumulative return for ${escapeHtml(
+        series.name
+      )}">
+        <path d="${areaPath}" fill="${color}" fill-opacity="0.1" />
+        ${
+          paths.positive
+            ? `<path d="${paths.positive}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
+            : ""
+        }
+        ${
+          paths.negative
+            ? `<path d="${paths.negative}" fill="none" stroke="${negativeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
+            : ""
+        }
+        <line x1="${margin.left}" x2="${margin.left + plotWidth}" y1="${baselineY.toFixed(
+          1
+        )}" y2="${baselineY.toFixed(1)}" class="mini-chart-baseline" />
+        <text x="${margin.left}" y="${height - 6}" class="mini-chart-axis-text" text-anchor="start">${escapeHtml(
+          labelFor(dates[firstIndex])
+        )}</text>
+        <text x="${margin.left + plotWidth}" y="${
+          height - 6
+        }" class="mini-chart-axis-text" text-anchor="end">${escapeHtml(
+          labelFor(dates[lastIndex])
+        )}</text>
+      </svg>
+    </div>`;
+}
+
+function renderConstituentDetail(series, metrics, constituents, result) {
+  const basketId = String(series.id).split("::")[0];
+  const constituentRows = constituents
+    .map((item) => {
+      const excluded = item.status === "excluded";
+      const period =
+        item.first_date && item.last_date
+          ? `Return from ${formatDate(item.first_date)} to ${formatDate(item.last_date)}`
+          : "Return over the available period";
+      return `
+        <tr class="constituent-row${excluded ? " is-excluded" : ""}">
+          <td>
+            <span class="constituent-main">
+              <label class="toggle" title="${excluded ? "Include" : "Exclude"} ${escapeHtml(
+                item.ticker
+              )}">
+                <input
+                  type="checkbox"
+                  data-metrics-exclude
+                  data-basket-id="${escapeHtml(basketId)}"
+                  data-ticker="${escapeHtml(item.ticker)}"
+                  ${excluded ? "" : "checked"}
+                  aria-label="${excluded ? "Include" : "Exclude"} ${escapeHtml(
+                    item.ticker
+                  )}"
+                />
+                <span class="toggle-track"></span>
+              </label>
+              <span class="constituent-ticker">${escapeHtml(item.ticker)}</span>
+              <span class="constituent-name" title="${escapeHtml(period)}">${escapeHtml(
+                item.name
+              )}</span>
+            </span>
+          </td>
+          <td class="num constituent-return" style="color:${returnTextColor(
+            item.return_pct
+          )}">${
+            item.return_pct == null
+              ? '<span class="muted">—</span>'
+              : fmtPct(item.return_pct)
+          }</td>
+          <td class="num constituent-cagr" style="color:${cagrTextColor(
+            item.cagr_pct
+          )}">${
+            item.cagr_pct == null
+              ? '<span class="muted">n/a</span>'
+              : fmtPct(item.cagr_pct)
+          }</td>
+        </tr>`;
+    })
+    .join("");
+  const basketReturn = metrics.basket_total_return_pct;
+  const basketReturnNote =
+    basketReturn == null
+      ? ""
+      : ` Basket return before strategy: <strong>${fmtPct(basketReturn)}</strong>.`;
+  return `
+    <tr class="constituent-detail-row" data-detail-series="${escapeHtml(series.id)}">
+      <td colspan="11" class="constituent-detail-cell">
+        <div class="constituent-detail">
+          <div class="constituent-list-panel">
+            <div class="constituent-list-scroll" data-constituent-scroll="${escapeHtml(
+              series.id
+            )}">
+              <table class="constituent-table" aria-label="Constituents for ${escapeHtml(
+                series.name
+              )}">
+                <thead>
+                  <tr>
+                    <th scope="col">Constituent</th>
+                    <th scope="col" class="num">Return</th>
+                    <th scope="col" class="num">CAGR</th>
+                  </tr>
+                </thead>
+                <tbody>${constituentRows}</tbody>
+              </table>
+            </div>
+            <p class="constituent-note">
+              Individual adjusted-close returns over each holding's available period.${basketReturnNote}
+              The parent row includes the selected weights, rebalancing, entries/exits, and strategy.
+              Toggle a holding to include or exclude it; the saved basket and comparison update immediately.
+            </p>
+          </div>
+          ${renderMiniCumulativeChart(series, metrics, result)}
+        </div>
+      </td>
+    </tr>`;
+}
+
+function captureConstituentScrollPositions() {
+  const positions = new Map();
+  $$("[data-constituent-scroll]", dom.metricsBody).forEach((pane) => {
+    positions.set(pane.dataset.constituentScroll, pane.scrollTop);
+  });
+  return positions;
+}
+
+function restoreConstituentScrollPositions(positions) {
+  if (!positions || positions.size === 0) return;
+  $$("[data-constituent-scroll]", dom.metricsBody).forEach((pane) => {
+    const top = positions.get(pane.dataset.constituentScroll);
+    if (top != null) pane.scrollTop = top;
+  });
+}
+
 function renderMetricsTable() {
   const result = state.result;
   if (!result) {
-    dom.metricsBody.innerHTML = `<tr><td colspan="13" class="table-empty">${
+    dom.metricsBody.innerHTML = `<tr><td colspan="11" class="table-empty">${
       state.activeIds.size === 0
         ? "Select baskets to see their metrics."
         : "No metrics available for the current selection."
@@ -1488,37 +1728,66 @@ function renderMetricsTable() {
     return;
   }
 
-  const rows = (result.series || []).map((series) => {
+  const rows = [];
+  (result.series || []).forEach((series) => {
     const metrics = series.metrics || {};
     const summary = series.weight_summary || {};
     const warnings = series.warnings || [];
-    const totalClass = (metrics.total_return_pct ?? 0) >= 0 ? "pos" : "neg";
+    const constituents = (series.constituents || [])
+      .slice()
+      .sort((a, b) => {
+        if (a.return_pct == null && b.return_pct == null) {
+          return String(a.ticker).localeCompare(String(b.ticker));
+        }
+        if (a.return_pct == null) return 1;
+        if (b.return_pct == null) return -1;
+        if (b.return_pct !== a.return_pct) return b.return_pct - a.return_pct;
+        return String(a.ticker).localeCompare(String(b.ticker));
+      });
+    const expandable = constituents.length > 1;
+    const expanded = expandable && state.expandedSeriesIds.has(series.id);
     const notes = warnings.length
       ? `<span class="note-count" title="${escapeHtml(warnings.join(" | "))}">${
           warnings.length
         }</span>`
       : '<span class="muted">—</span>';
-    return `
-      <tr>
+    rows.push(`
+      <tr class="${expandable ? "is-expandable" : ""}${
+        expanded ? " is-expanded" : ""
+      }" data-series-id="${escapeHtml(series.id)}">
         <td>
           <span class="name-cell">
+            ${
+              expandable
+                ? `<button
+                    type="button"
+                    class="row-expand"
+                    data-expand-series="${escapeHtml(series.id)}"
+                    aria-expanded="${expanded ? "true" : "false"}"
+                    aria-label="${expanded ? "Hide" : "Show"} constituents for ${escapeHtml(
+                      series.name
+                    )}"
+                    title="${expanded ? "Hide" : "Show"} constituents"
+                  >${expanded ? "▾" : "▸"}</button>`
+                : '<span class="row-expand-spacer" aria-hidden="true"></span>'
+            }
             <span class="series-dot" style="--c:${seriesColor(series)}"></span>
             <span>${escapeHtml(series.name)}</span>
           </span>
         </td>
-        <td>
-          ${renderTableStrategyControl(series)}
-        </td>
+        <td>${renderTableStrategyControl(series)}</td>
         <td>${summary.included_count ?? 0} / ${summary.requested_count ?? 0}</td>
-        <td>${formatDate(metrics.start_date)}</td>
-        <td>${formatDate(metrics.end_date)}</td>
-        <td class="num ${totalClass}">${fmtPct(metrics.total_return_pct)}</td>
+        <td class="num total-return-cell" style="color:${returnTextColor(
+          metrics.total_return_pct
+        )}">${fmtPct(metrics.total_return_pct)}</td>
         <td
           class="num growth-value"
           title="Final value of $10,000 invested at the basket's effective start date"
         >${fmtMoney(metrics.final_growth_of_10000)}</td>
-        <td class="num">${
-          metrics.cagr_pct == null ? '<span class="muted">n/a</span>' : fmtPct(metrics.cagr_pct)
+        <td class="num cagr-cell" style="color:${cagrTextColor(metrics.cagr_pct)}">${
+          metrics.cagr_pct == null
+            ? '<span class="muted">n/a</span>'
+            : fmtPct(metrics.cagr_pct)
         }</td>
         <td class="num neg">${fmtPct(metrics.max_drawdown_pct)}</td>
         <td class="num">${nf.format(metrics.trading_days ?? 0)}</td>
@@ -1526,25 +1795,130 @@ function renderMetricsTable() {
           metrics.trade_count ?? 0
         )}</td>
         <td class="num" title="${nf.format(metrics.days_invested ?? 0)} of ${nf.format(
-          Math.max(0, (metrics.trading_days ?? 0) - 1)
+          metrics.return_intervals ??
+            Math.max(0, (metrics.trading_days ?? 0) - 1)
         )} return intervals">${nf.format(metrics.days_invested ?? 0)} (${Number(
           metrics.pct_time_invested ?? 0
         ).toFixed(1)}%)</td>
         <td>${notes}</td>
-      </tr>`;
+      </tr>`);
+    if (expanded) {
+      rows.push(renderConstituentDetail(series, metrics, constituents, result));
+    }
   });
 
   (result.errors || []).forEach((error) => {
     rows.push(`
       <tr>
-        <td><span class="name-cell"><span>${escapeHtml(error.name)}</span></span></td>
-        <td colspan="12" class="table-error">${escapeHtml(error.message)}</td>
+        <td>
+          <span class="name-cell">
+            <span class="row-expand-spacer" aria-hidden="true"></span>
+            <span>${escapeHtml(error.name)}</span>
+          </span>
+        </td>
+        <td colspan="10" class="table-error">${escapeHtml(error.message)}</td>
       </tr>`);
   });
 
   dom.metricsBody.innerHTML = rows.length
     ? rows.join("")
-    : `<tr><td colspan="13" class="table-empty">No metrics available for this range.</td></tr>`;
+    : `<tr><td colspan="11" class="table-empty">No metrics available for this range.</td></tr>`;
+}
+
+function toggleMetricsRow(seriesId) {
+  if (state.expandedSeriesIds.has(seriesId)) {
+    state.expandedSeriesIds.delete(seriesId);
+  } else {
+    state.expandedSeriesIds.add(seriesId);
+  }
+  renderMetricsTable();
+}
+
+function onMetricsTableClick(event) {
+  if (!(event.target instanceof Element)) return;
+  const expandButton = event.target.closest("button[data-expand-series]");
+  if (expandButton) {
+    toggleMetricsRow(expandButton.dataset.expandSeries);
+    return;
+  }
+  if (event.target.closest("select, button, input, label, a")) return;
+  const row = event.target.closest("tr[data-series-id]");
+  if (!row || !row.classList.contains("is-expandable")) return;
+  toggleMetricsRow(row.dataset.seriesId);
+}
+
+async function onMetricsConstituentToggle(event) {
+  const toggle = event.target.closest("input[data-metrics-exclude]");
+  if (!toggle) return;
+  const basketId = toggle.dataset.basketId;
+  const ticker = toggle.dataset.ticker;
+  const basket = state.baskets.find((item) => item.id === basketId);
+  if (!basket) {
+    toggle.checked = !toggle.checked;
+    return;
+  }
+  const target = basket.tickers.find((item) => item.ticker === ticker);
+  if (!target) {
+    toggle.checked = !toggle.checked;
+    return;
+  }
+
+  const nextExcluded = !toggle.checked;
+  const currentSeries = state.result?.series?.find(
+    (series) => String(series.id).split("::")[0] === basketId
+  );
+  const participating = (currentSeries?.constituents || []).filter(
+    (item) => item.status === "included" || item.status === "exited"
+  );
+  const targetParticipating = participating.some(
+    (item) => item.ticker === ticker
+  );
+  if (nextExcluded && targetParticipating && participating.length <= 1) {
+    toggle.checked = true;
+    toast("Keep at least one constituent included in this basket.", true);
+    return;
+  }
+
+  const scrollPositions = captureConstituentScrollPositions();
+  const pageScrollY = window.scrollY;
+  toggle.disabled = true;
+  try {
+    const saved = await api(`/api/baskets/${encodeURIComponent(basketId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        name: basket.name,
+        weighting: basket.weighting,
+        rebalance: basket.rebalance,
+        strategy: basket.strategy,
+        color: basket.color,
+        tickers: basket.tickers.map((item) => ({
+          ticker: item.ticker,
+          weight: item.weight,
+          excluded:
+            item.ticker === ticker ? nextExcluded : Boolean(item.excluded),
+        })),
+      }),
+    });
+    const index = state.baskets.findIndex((item) => item.id === saved.id);
+    if (index >= 0) state.baskets[index] = saved;
+    else state.baskets.push(saved);
+    renderBasketList();
+    toast(
+      `${ticker} ${nextExcluded ? "excluded from" : "included in"} “${
+        saved.name
+      }”.`
+    );
+    await refresh();
+  } catch (error) {
+    toggle.checked = !nextExcluded;
+    toggle.disabled = false;
+    toast(error.message, true);
+  } finally {
+    if (Math.abs(window.scrollY - pageScrollY) > 1) {
+      window.scrollTo(0, pageScrollY);
+    }
+    restoreConstituentScrollPositions(scrollPositions);
+  }
 }
 
 async function onMetricsStrategyChange(event) {
@@ -1599,8 +1973,10 @@ function updateChartSubtitle() {
   }
   const range = state.result.range || {};
   const count = state.result.series.length;
-  dom.chartSubtitle.textContent = `${formatDate(range.effective_start)} – ${formatDate(
-    range.effective_end
+  dom.chartSubtitle.textContent = `${formatDate(
+    range.window_start || range.effective_start
+  )} – ${formatDate(
+    range.window_end || range.effective_end
   )} · ${count} series · ${nf.format(range.trading_days || 0)} trading days · ${
     state.result.mode_label
   } · value (upper) / drawdown (lower)`;
@@ -1631,6 +2007,31 @@ function updateHeatmapSubtitle() {
   dom.heatmapSubtitle.textContent = `${series.name} · ${strategyShortName(
     series.strategy
   )} · monthly and annual returns from actual portfolio values`;
+}
+
+function updateDetailRange() {
+  if (!state.meta) {
+    dom.detailRange.textContent = "No database yet";
+    return;
+  }
+  const result = state.result;
+  const start = result?.range?.window_start || result?.range?.effective_start;
+  const end = result?.range?.window_end || result?.range?.effective_end;
+  if (start && end) {
+    dom.detailRange.textContent = `${formatDate(
+      start
+    )} → ${formatDate(end)} · ${nf.format(
+      result.range.trading_days || 0
+    )} trading days`;
+    return;
+  }
+  if (state.range.start && state.range.end) {
+    dom.detailRange.textContent = `${formatDate(state.range.start)} → ${formatDate(
+      state.range.end
+    )}`;
+    return;
+  }
+  dom.detailRange.textContent = "—";
 }
 
 function updateDownloadButton() {
@@ -1699,6 +2100,22 @@ function mixHexColors(colorA, colorB, amount) {
   return `#${mixed
     .map((channel) => channel.toString(16).padStart(2, "0"))
     .join("")}`;
+}
+
+function returnTextColor(pct) {
+  if (pct == null || !Number.isFinite(pct)) return "var(--muted)";
+  if (Math.abs(pct) < 1e-9) return "#b9c7db";
+  const magnitude = Math.min(1, Math.abs(pct) / 100);
+  const target = pct > 0 ? "#2dd4bf" : "#fb7185";
+  return mixHexColors("#b9c7db", target, 0.4 + 0.6 * magnitude);
+}
+
+function cagrTextColor(pct) {
+  if (pct == null || !Number.isFinite(pct)) return "var(--muted)";
+  if (Math.abs(pct) < 1e-9) return "#b9c7db";
+  const magnitude = Math.min(1, Math.abs(pct) / 25);
+  const target = pct > 0 ? "#38bdf8" : "#ff8a4c";
+  return mixHexColors("#b9c7db", target, 0.8 + 0.2 * magnitude);
 }
 
 function splitCumulativePaths(values, xAt, yValue, baseline) {
@@ -2668,7 +3085,9 @@ function downloadCsv() {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `basket-lab-${result.range.effective_start}-to-${result.range.effective_end}.csv`;
+  anchor.download = `basket-lab-${
+    result.range.window_start || result.range.effective_start
+  }-to-${result.range.window_end || result.range.effective_end}.csv`;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

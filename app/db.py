@@ -42,9 +42,9 @@ REQUIRED_COLUMNS: dict[str, set[str]] = {
 class StockDatabase:
     """Lazy, cached, read-only facade over the market database.
 
-    Both ``meta`` and the adjusted-close price matrix are loaded once and
-    cached for the lifetime of the process. The full matrix is small
-    (~2.5k trading days x ~500 tickers), which keeps range queries instant.
+    Both ``meta`` and the price matrices are loaded once and cached for the
+    lifetime of the process. The full matrix is small (~2.5k trading days x
+    ~500 tickers), which keeps range queries instant.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -56,6 +56,7 @@ class StockDatabase:
             )
         self._meta: dict[str, Any] | None = None
         self._prices: pd.DataFrame | None = None
+        self._close_prices: pd.DataFrame | None = None
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------
@@ -194,6 +195,42 @@ class StockDatabase:
         frame = frame[frame["adj_close"] > 0]
         prices = (
             frame.pivot(index="trade_date", columns="ticker", values="adj_close")
+            .sort_index()
+            .astype("float64")
+        )
+        prices.index.name = "trade_date"
+        prices.columns.name = "ticker"
+        return prices
+
+    def close_prices(self) -> pd.DataFrame:
+        """Unadjusted close matrix indexed by trade date (cached)."""
+        with self._lock:
+            if self._close_prices is None:
+                self._close_prices = self._load_close_prices()
+            return self._close_prices
+
+    def _load_close_prices(self) -> pd.DataFrame:
+        conn = self.connect()
+        try:
+            self._verify_schema(conn)
+            frame = pd.read_sql_query(
+                """
+                SELECT ticker, trade_date, close
+                FROM daily_prices
+                WHERE close IS NOT NULL
+                """,
+                conn,
+            )
+        finally:
+            conn.close()
+
+        if frame.empty:
+            raise DatabaseError("stocks.sqlite contains no usable close rows.")
+
+        frame["trade_date"] = pd.to_datetime(frame["trade_date"], format="%Y-%m-%d")
+        frame = frame[frame["close"] > 0]
+        prices = (
+            frame.pivot(index="trade_date", columns="ticker", values="close")
             .sort_index()
             .astype("float64")
         )

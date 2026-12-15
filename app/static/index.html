@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261214i" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261214m" />
   </head>
   <body>
     <header class="app-header">
@@ -168,7 +168,9 @@
             </div>
             <p class="disclaimer">
               Dataset-derived basket returns using split/dividend-adjusted closes
-              (<code>adj_close</code>). Constituents enter when their first price becomes
+              (<code>adj_close</code>); returns use the prior trading-day close as the
+              baseline so the first selected date is included. Summary cards also show
+              price return, which excludes dividends. Constituents enter when their first price becomes
               available and leave if their price history ends before the period ends;
               additions, exits, and periodic rebalances adjust holdings without changing
               the index level. Strategy signals use completed basket returns and are
@@ -237,7 +239,7 @@
             <div class="panel-heading">
               <div>
                 <h2 id="detail-heading">Metrics detail</h2>
-                <p class="subtle">Window used, constituents, and calculation notes</p>
+                <p class="subtle detail-range" id="detail-range">—</p>
               </div>
             </div>
             <div class="table-scroll">
@@ -247,8 +249,6 @@
                     <th scope="col">Basket</th>
                     <th scope="col">Strategy</th>
                     <th scope="col">Constituents</th>
-                    <th scope="col">Start</th>
-                    <th scope="col">End</th>
                     <th scope="col" class="num">Total return</th>
                     <th
                       scope="col"
@@ -279,7 +279,7 @@
                 </thead>
                 <tbody id="metrics-tbody">
                   <tr>
-                    <td colspan="13" class="table-empty">No comparison loaded yet.</td>
+                    <td colspan="11" class="table-empty">No comparison loaded yet.</td>
                   </tr>
                 </tbody>
               </table>
@@ -417,6 +417,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261214i"></script>
+    <script src="/static/app.js?v=20261214m"></script>
   </body>
 </html>

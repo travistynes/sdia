@@ -260,7 +260,7 @@ def test_partial_months_at_range_boundaries_and_full_interior_month():
     assert monthly[0]["partial"] is True
     assert monthly[1]["partial"] is False
     assert monthly[2]["partial"] is True
-    assert monthly[0]["return_pct"] == pytest.approx(4.761905, abs=1e-6)
+    assert monthly[0]["return_pct"] == pytest.approx(10.0, abs=1e-6)
     assert monthly[1]["return_pct"] == pytest.approx(-10.0, abs=1e-6)
     assert monthly[2]["return_pct"] == pytest.approx(5.050505, abs=1e-6)
     assert result.annual_returns[0]["partial"] is True

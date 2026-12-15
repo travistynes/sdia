@@ -442,6 +442,7 @@ def create_app(
         try:
             return compare_baskets(
                 prices=database.prices(),
+                price_prices=database.close_prices(),
                 specs=specs,
                 start=payload.start,
                 end=payload.end,

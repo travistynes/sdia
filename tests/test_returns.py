@@ -132,14 +132,34 @@ def test_growth_and_base_100_modes():
 # ----------------------------------------------------------------------
 # Date filtering / alignment
 # ----------------------------------------------------------------------
-def test_date_filtering_renormalizes_at_requested_start():
+def test_date_filtering_uses_prior_close_as_baseline():
     prices = frame({"AAA": [100.0, 110.0, 120.0, 130.0, 140.0]})
     result = compute_basket(prices, basket(["AAA"]), D1, D3)
 
     assert result.metrics["start_date"] == D1
     assert result.metrics["end_date"] == D3
+    assert result.metrics["baseline_date"] == D0
+    assert result.metrics["has_lookback"] is True
     assert result.metrics["trading_days"] == 3
-    assert result.display_values.tolist() == pytest.approx([0.0, 9.090909, 18.181818], abs=1e-5)
+    assert result.metrics["return_intervals"] == 3
+    assert result.metrics["total_return_pct"] == pytest.approx(30.0)
+    assert result.display_values.tolist() == pytest.approx([10.0, 20.0, 30.0], abs=1e-5)
+
+
+def test_price_return_excludes_dividends_and_includes_prior_close():
+    adjusted = frame({"AAA": [100.0, 110.0, 121.0]})
+    close = frame({"AAA": [100.0, 105.0, 110.0]})
+    result = compute_basket(
+        adjusted,
+        basket(["AAA"]),
+        D1,
+        D2,
+        price_prices=close,
+    )
+
+    assert result.metrics["baseline_date"] == D0
+    assert result.metrics["total_return_pct"] == pytest.approx(21.0)
+    assert result.metrics["price_return_pct"] == pytest.approx(10.0)
 
 
 def test_non_trading_end_date_uses_last_available_day():
@@ -208,12 +228,42 @@ def test_ticker_without_window_data_is_excluded_and_weights_renormalized():
     # RIP's only price is before the requested window.
     result = compute_basket(prices, basket(["AAA", "RIP"]), D1, D2)
 
-    assert result.metrics["total_return_pct"] == pytest.approx(10.0)
+    assert result.metrics["baseline_date"] == D0
+    assert result.metrics["total_return_pct"] == pytest.approx(21.0)
     assert result.weight_summary["included_count"] == 1
     rip = next(item for item in result.constituents if item["ticker"] == "RIP")
     assert rip["status"] == "no_data"
     assert any("RIP" in warning for warning in result.warnings)
     assert any("re-normalized" in warning for warning in result.warnings)
+
+
+def test_excluded_constituent_keeps_reference_return():
+    prices = frame(
+        {"AAA": [100.0, 110.0, 121.0], "BBB": [100.0, 125.0, 150.0]},
+        dates=[D0, D1, D2],
+    )
+    result = compute_basket(
+        prices,
+        BasketSpec(
+            id="test",
+            name="Test basket",
+            color="#2563eb",
+            weighting="equal",
+            tickers=(TickerSpec("AAA"), TickerSpec("BBB", excluded=True)),
+            rebalance="quarterly",
+        ),
+        D0,
+        D2,
+    )
+
+    bbb = next(item for item in result.constituents if item["ticker"] == "BBB")
+    assert bbb["status"] == "excluded"
+    assert bbb["return_pct"] == pytest.approx(50.0)
+    assert bbb["cagr_pct"] == pytest.approx(
+        ((150.0 / 100.0) ** (365.25 / 4.0) - 1.0) * 100.0,
+        rel=1e-6,
+    )
+    assert result.weight_summary["excluded_by_user_count"] == 1
 
 
 def test_missing_column_does_not_crash():

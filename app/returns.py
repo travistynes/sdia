@@ -378,10 +378,12 @@ def _period_returns(
     market_dates: pd.DatetimeIndex,
     range_start: date,
     range_end: date,
+    baseline_value: float | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Aggregate monthly and annual returns from actual portfolio values.
 
-    The first period starts at the portfolio's first value. Every later period
+    The first period starts at the supplied baseline value (or the first
+    portfolio value when no lookback baseline exists). Every later period
     starts at the previous period's ending value, so monthly returns compound
     to the portfolio's total return and annual returns use the same dollar
     values. Periods without an observation are omitted rather than reported as
@@ -417,7 +419,11 @@ def _period_returns(
         for key in sorted(groups):
             indexes = groups[key]
             end_value = values[indexes[-1]]
-            start_value = values[0] if previous_end is None else previous_end
+            start_value = (
+                baseline_value
+                if previous_end is None and baseline_value is not None
+                else (values[0] if previous_end is None else previous_end)
+            )
             if start_value <= 0:
                 previous_end = end_value
                 continue
@@ -553,7 +559,7 @@ def _target_weights(
     return {ticker: raw_weights[ticker] / total for ticker in tickers}
 
 
-def compute_basket(
+def _compute_basket_single(
     prices: pd.DataFrame,
     spec: BasketSpec,
     start: date | datetime | str,
@@ -585,8 +591,11 @@ def compute_basket(
 
     names = names or {}
     frame = _prepare_prices(prices)
+    prior_dates = frame.index[frame.index < pd.Timestamp(start_date)]
+    lookback_date = prior_dates[-1].date() if len(prior_dates) else None
+    window_start = lookback_date or start_date
     window = frame.loc[
-        (frame.index >= pd.Timestamp(start_date)) & (frame.index <= pd.Timestamp(end_date))
+        (frame.index >= pd.Timestamp(window_start)) & (frame.index <= pd.Timestamp(end_date))
     ]
     if window.empty:
         raise ComputationError("No price data is available in the selected date range.")
@@ -651,15 +660,17 @@ def compute_basket(
             "first_date": None,
             "last_date": None,
             "observations": 0,
+            "return_pct": None,
+            "cagr_pct": None,
         }
         constituents.append(info)
         info_by_ticker[ticker] = info
 
-        if ticker_spec.excluded:
-            info["status"] = "excluded"
-            info["reason"] = "Excluded by you."
-            continue
         if ticker not in window.columns:
+            if ticker_spec.excluded:
+                info["status"] = "excluded"
+                info["reason"] = "Excluded by you."
+                continue
             info["status"] = "no_data"
             info["reason"] = "Ticker is not present in the price dataset."
             warnings.append(f"{ticker}: not present in the price dataset; excluded from the basket.")
@@ -668,6 +679,22 @@ def compute_basket(
         series = window[ticker].dropna()
         series = series[series > 0]
         if series.empty:
+            if ticker_spec.excluded:
+                info["status"] = "excluded"
+                info["reason"] = "Excluded by you."
+                continue
+            info["status"] = "no_data"
+            info["reason"] = "No usable adjusted-close prices in the selected window."
+            warnings.append(
+                f"{ticker}: no usable adjusted-close prices in the selected window; "
+                "excluded from the basket."
+            )
+            continue
+        if series[series.index >= pd.Timestamp(start_date)].empty:
+            if ticker_spec.excluded:
+                info["status"] = "excluded"
+                info["reason"] = "Excluded by you."
+                continue
             info["status"] = "no_data"
             info["reason"] = "No usable adjusted-close prices in the selected window."
             warnings.append(
@@ -679,6 +706,21 @@ def compute_basket(
         info["first_date"] = series.index.min().date().isoformat()
         info["last_date"] = series.index.max().date().isoformat()
         info["observations"] = int(len(series))
+        if len(series) >= 2:
+            first_value = float(series.iloc[0])
+            last_value = float(series.iloc[-1])
+            info["return_pct"] = _round(
+                (last_value / first_value - 1.0) * 100.0,
+                6,
+            )
+            calendar_days = (series.index.max() - series.index.min()).days
+            if calendar_days > 0:
+                cagr = (last_value / first_value) ** (365.25 / calendar_days) - 1.0
+                info["cagr_pct"] = _round(cagr * 100.0, 6)
+        if ticker_spec.excluded:
+            info["status"] = "excluded"
+            info["reason"] = "Excluded by you."
+            continue
         if len(series) == 1:
             warnings.append(
                 f"{ticker}: only one valid price observation in the selected window."
@@ -862,12 +904,41 @@ def compute_basket(
         raise ComputationError("Price data produced invalid basket values.")
     index_values = index_values / index_values[0]
 
-    dates = [timestamp.date() for timestamp in union]
-    basket_values = index_values
-    strategy_run = _apply_strategy(basket_values, dates, spec.strategy)
-    index_values = strategy_run.index_values
+    extended_dates = [timestamp.date() for timestamp in union]
+    basket_values_extended = index_values
+    strategy_run = _apply_strategy(
+        basket_values_extended, extended_dates, spec.strategy
+    )
+    extended_index_values = strategy_run.index_values
+    visible_start_pos = next(
+        (
+            position
+            for position, day in enumerate(extended_dates)
+            if day >= start_date
+        ),
+        None,
+    )
+    if visible_start_pos is None:
+        raise ComputationError("No price data is available in the selected date range.")
+    dates = extended_dates[visible_start_pos:]
+    baseline_date = extended_dates[0]
+    has_lookback = visible_start_pos > 0
+    index_values = extended_index_values[visible_start_pos:]
+    basket_values = basket_values_extended[visible_start_pos:]
+    exposures = strategy_run.exposures[visible_start_pos:]
+    positions = strategy_run.positions[visible_start_pos:]
+    drawdowns = strategy_run.drawdowns[visible_start_pos:]
+    drawdown_peaks = strategy_run.drawdown_peaks[visible_start_pos:]
+    cash_values = strategy_run.cash_values[visible_start_pos:]
+    invested_values = strategy_run.invested_values[visible_start_pos:]
+    daily_returns = strategy_run.daily_returns[visible_start_pos:]
     monthly_returns, annual_returns = _period_returns(
-        index_values, dates, frame.index, start_date, end_date
+        index_values,
+        dates,
+        frame.index,
+        start_date,
+        end_date,
+        baseline_value=1.0,
     )
     active_at_end = [ticker for ticker in participant_tickers if ticker in active_tickers]
     active_at_end_set = set(active_at_end)
@@ -907,10 +978,19 @@ def compute_basket(
         )
 
     if strategy_run.strategy_id != DEFAULT_STRATEGY:
+        if has_lookback:
+            timing_note = (
+                f"returns are measured from the {baseline_date.isoformat()} close "
+                "so the first selected date's return is included."
+            )
+        else:
+            timing_note = (
+                "the first date is the initial allocation and does not have a prior "
+                "close in the window."
+            )
         warnings.append(
             f"Strategy: {strategy_run.strategy_name}. Exposure is decided from each "
-            "completed basket return and applied from the next trading day; the first "
-            "date is the initial allocation and does not have a prior close in the window."
+            f"completed basket return and applied from the next trading day; {timing_note}"
         )
 
     # Final target weights are computed only across holdings still active at the
@@ -955,28 +1035,51 @@ def compute_basket(
             f"usable constituent(s); {dropped_count} active ticker(s) had no usable prices."
         )
 
-    total_return = index_values[-1] / index_values[0] - 1.0
-    basket_total_return = basket_values[-1] / basket_values[0] - 1.0
-    calendar_days = (dates[-1] - dates[0]).days
+    total_return = index_values[-1] / 1.0 - 1.0
+    basket_total_return = basket_values[-1] / 1.0 - 1.0
+    calendar_days = (dates[-1] - baseline_date).days
     cagr: float | None = None
     if calendar_days > 0:
         cagr = float(index_values[-1] ** (365.25 / calendar_days) - 1.0)
 
-    drawdowns = strategy_run.drawdowns
-    drawdown_peaks = strategy_run.drawdown_peaks
-    trough_index = int(np.argmin(drawdowns))
-    peak_index = int(np.argmax(index_values[: trough_index + 1]))
-    max_drawdown = float(drawdowns[trough_index])
+    trough_visible_index = int(np.argmin(drawdowns))
+    trough_extended_index = visible_start_pos + trough_visible_index
+    peak_extended_index = int(
+        np.argmax(extended_index_values[: trough_extended_index + 1])
+    )
+    max_drawdown = float(drawdowns[trough_visible_index])
+
+    if has_lookback:
+        invested_intervals = positions
+        return_intervals = len(dates)
+    else:
+        invested_intervals = positions[1:] if len(positions) > 1 else np.array([])
+        return_intervals = max(0, len(dates) - 1)
+    days_invested = (
+        int(np.count_nonzero(invested_intervals > 1e-12))
+        if len(invested_intervals)
+        else 0
+    )
+    pct_time_invested = (
+        days_invested / return_intervals * 100.0 if return_intervals else 0.0
+    )
+    average_exposure = (
+        float(np.mean(invested_intervals)) if len(invested_intervals) else 0.0
+    )
+    cash_days = max(0, return_intervals - days_invested)
 
     metrics = {
         "start_date": dates[0].isoformat(),
         "end_date": dates[-1].isoformat(),
+        "baseline_date": baseline_date.isoformat(),
+        "has_lookback": has_lookback,
         "total_return_pct": _round(total_return * 100.0),
         "cagr_pct": None if cagr is None else _round(cagr * 100.0),
         "max_drawdown_pct": _round(max_drawdown * 100.0),
-        "max_drawdown_peak_date": dates[peak_index].isoformat(),
-        "max_drawdown_trough_date": dates[trough_index].isoformat(),
+        "max_drawdown_peak_date": extended_dates[peak_extended_index].isoformat(),
+        "max_drawdown_trough_date": dates[trough_visible_index].isoformat(),
         "trading_days": len(dates),
+        "return_intervals": return_intervals,
         "calendar_days": calendar_days,
         "final_growth_of_10000": _round(index_values[-1] * 10_000.0, 2),
         "strategy_id": strategy_run.strategy_id,
@@ -995,10 +1098,10 @@ def compute_basket(
                 else 0
             ),
         ),
-        "days_invested": strategy_run.days_invested,
-        "pct_time_invested": strategy_run.pct_time_invested,
-        "cash_days": max(0, len(dates) - 1 - strategy_run.days_invested),
-        "average_exposure_pct": _round(strategy_run.average_exposure * 100.0, 4),
+        "days_invested": days_invested,
+        "pct_time_invested": _round(pct_time_invested, 4),
+        "cash_days": cash_days,
+        "average_exposure_pct": _round(average_exposure * 100.0, 4),
         "current_exposure_pct": _round(strategy_run.current_exposure * 100.0, 4),
         "final_cash_value": strategy_run.final_cash_value,
         "final_invested_value": strategy_run.final_invested_value,
@@ -1045,13 +1148,13 @@ def compute_basket(
         index_values=index_values,
         basket_index_values=basket_values,
         display_values=_display_values(index_values, mode),
-        exposures=strategy_run.exposures,
-        positions=strategy_run.positions,
+        exposures=exposures,
+        positions=positions,
         drawdowns=drawdowns,
         drawdown_peaks=drawdown_peaks,
-        cash_values=strategy_run.cash_values,
-        invested_values=strategy_run.invested_values,
-        daily_returns=strategy_run.daily_returns,
+        cash_values=cash_values,
+        invested_values=invested_values,
+        daily_returns=daily_returns,
         trades=strategy_run.trades,
         monthly_returns=monthly_returns,
         annual_returns=annual_returns,
@@ -1064,6 +1167,68 @@ def compute_basket(
     )
 
 
+def _price_strategy_return(
+    total_result: BasketResult, price_result: BasketResult
+) -> float | None:
+    """Apply the total-return strategy exposures to the price-only basket."""
+    if total_result.dates != price_result.dates:
+        return None
+    if bool(total_result.metrics.get("has_lookback")) != bool(
+        price_result.metrics.get("has_lookback")
+    ):
+        return None
+    if not total_result.dates:
+        return None
+    positions = total_result.positions
+    price_basket = price_result.basket_index_values
+    if len(positions) != len(price_basket) or len(price_basket) != len(total_result.dates):
+        return None
+
+    index = 1.0
+    start = 1
+    if total_result.metrics.get("has_lookback"):
+        if price_basket[0] <= 0:
+            return None
+        index *= 1.0 + float(positions[0]) * (float(price_basket[0]) - 1.0)
+    for position in range(start, len(price_basket)):
+        if price_basket[position - 1] <= 0 or price_basket[position] <= 0:
+            return None
+        interval_return = (
+            float(price_basket[position]) / float(price_basket[position - 1]) - 1.0
+        )
+        index *= 1.0 + float(positions[position]) * interval_return
+        if not np.isfinite(index) or index <= 0:
+            return None
+    return index - 1.0
+
+
+def compute_basket(
+    prices: pd.DataFrame,
+    spec: BasketSpec,
+    start: date | datetime | str,
+    end: date | datetime | str,
+    names: Mapping[str, str] | None = None,
+    mode: str = "pct",
+    price_prices: pd.DataFrame | None = None,
+) -> BasketResult:
+    """Compute a basket plus an optional price-only return metric."""
+    result = _compute_basket_single(prices, spec, start, end, names, mode)
+    price_return: float | None = None
+    if price_prices is not None:
+        try:
+            price_result = _compute_basket_single(
+                price_prices, spec, start, end, names, mode
+            )
+        except ComputationError:
+            price_result = None
+        if price_result is not None:
+            price_return = _price_strategy_return(result, price_result)
+    result.metrics["price_return_pct"] = (
+        None if price_return is None else _round(price_return * 100.0)
+    )
+    return result
+
+
 # ----------------------------------------------------------------------
 # Multiple baskets
 # ----------------------------------------------------------------------
@@ -1074,6 +1239,7 @@ def compare_baskets(
     end: date | datetime | str,
     mode: str = "pct",
     names: Mapping[str, str] | None = None,
+    price_prices: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Compute all baskets over one requested window and align their series."""
     _validate_mode(mode)
@@ -1123,6 +1289,10 @@ def compare_baskets(
     results: list[BasketResult] = []
     errors: list[dict[str, str]] = []
     used_ids: set[str] = set()
+    prior_window_dates = frame.index[frame.index < pd.Timestamp(effective_start)]
+    baseline_date = (
+        prior_window_dates[-1].date() if len(prior_window_dates) else None
+    )
     for spec in specs:
         # The same basket can be compared under several strategies. Keep each
         # series independently addressable in the UI even when the caller sends
@@ -1145,7 +1315,15 @@ def compare_baskets(
         used_ids.add(spec.id)
         try:
             results.append(
-                compute_basket(frame, spec, effective_start, effective_end, names, mode)
+                compute_basket(
+                    frame,
+                    spec,
+                    effective_start,
+                    effective_end,
+                    names,
+                    mode,
+                    price_prices=price_prices,
+                )
             )
         except ComputationError as exc:
             errors.append({"id": spec.id, "name": spec.name, "message": str(exc)})
@@ -1213,6 +1391,9 @@ def compare_baskets(
         "range": {
             "requested_start": requested_start.isoformat(),
             "requested_end": requested_end.isoformat(),
+            "window_start": effective_start.isoformat(),
+            "window_end": effective_end.isoformat(),
+            "baseline_date": baseline_date.isoformat() if baseline_date else None,
             "effective_start": all_dates[0].isoformat() if all_dates else None,
             "effective_end": all_dates[-1].isoformat() if all_dates else None,
             "dataset_start": dataset_start.isoformat(),

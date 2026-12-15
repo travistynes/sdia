@@ -293,6 +293,9 @@ def test_compare_two_equal_weight_baskets(client):
     body = response.json()
 
     assert body["mode"] == "pct"
+    assert body["range"]["window_start"] == D0
+    assert body["range"]["window_end"] == D5
+    assert body["range"]["baseline_date"] is None
     assert body["range"]["effective_start"] == D0
     assert body["range"]["effective_end"] == D5
     assert len(body["dates"]) == 6
@@ -305,11 +308,31 @@ def test_compare_two_equal_weight_baskets(client):
         (161.051 / 100.0 - 1.0) + (55.20404 / 50.0 - 1.0)
     ) / 2.0 * 100.0
     assert tech["metrics"]["total_return_pct"] == pytest.approx(expected_tech, abs=1e-5)
+    assert tech["metrics"]["price_return_pct"] == pytest.approx(
+        expected_tech, abs=1e-5
+    )
     assert tech["metrics"]["final_growth_of_10000"] == pytest.approx(
         10_000.0 * (1.0 + expected_tech / 100.0), abs=0.01
     )
     assert tech["metrics"]["max_drawdown_pct"] is not None
     assert tech["weight_summary"]["included_count"] == 2
+    tech_constituents = {
+        item["ticker"]: item for item in tech["constituents"]
+    }
+    assert tech_constituents["AAA"]["return_pct"] == pytest.approx(
+        (161.051 / 100.0 - 1.0) * 100.0, abs=1e-5
+    )
+    assert tech_constituents["BBB"]["return_pct"] == pytest.approx(
+        (55.20404 / 50.0 - 1.0) * 100.0, abs=1e-5
+    )
+    assert tech_constituents["AAA"]["cagr_pct"] == pytest.approx(
+        ((161.051 / 100.0) ** (365.25 / 7.0) - 1.0) * 100.0,
+        rel=1e-6,
+    )
+    assert tech_constituents["BBB"]["cagr_pct"] == pytest.approx(
+        ((55.20404 / 50.0) ** (365.25 / 7.0) - 1.0) * 100.0,
+        rel=1e-6,
+    )
     for item in body["series"]:
         assert len(item["drawdowns"]) == len(body["dates"])
         assert len(item["drawdown_peaks"]) == len(body["dates"])
@@ -373,6 +396,16 @@ def test_compare_late_lister_enters_without_resetting_index(client):
     assert late["rebalance"] == "quarterly"
     assert late["weight_summary"]["initial_constituent_count"] == 1
     assert late["weight_summary"]["added_constituent_count"] == 1
+    late_constituent = next(
+        item for item in late["constituents"] if item["ticker"] == "LATE"
+    )
+    assert late_constituent["return_pct"] == pytest.approx(21.0)
+    assert late_constituent["cagr_pct"] == pytest.approx(
+        ((24.2 / 20.0) ** (365.25 / 2.0) - 1.0) * 100.0,
+        rel=1e-6,
+    )
+    assert late_constituent["first_date"] == D3
+    assert late_constituent["last_date"] == D5
     assert any("added on 2020-01-07" in warning for warning in late["warnings"])
 
 
@@ -509,6 +542,13 @@ def test_compare_constituent_exit_reallocates_to_remaining(client):
     assert exited["exit_date"] == D3
     assert exited["active_at_end"] is False
     assert exited["weight_pct"] == pytest.approx(0.0)
+    assert exited["return_pct"] == pytest.approx(
+        (39.93 / 30.0 - 1.0) * 100.0, abs=1e-5
+    )
+    assert exited["cagr_pct"] == pytest.approx(
+        ((39.93 / 30.0) ** (365.25 / 5.0) - 1.0) * 100.0,
+        rel=1e-6,
+    )
     assert all(value is not None for value in series["values"])
     assert series["metrics"]["end_date"] == D5
     assert any("left after 2020-01-07" in warning for warning in series["warnings"])
@@ -524,6 +564,31 @@ def test_compare_growth_mode(client):
     assert body["mode_label"] == "Growth of $10,000"
     assert body["series"][0]["values"][0] == pytest.approx(10_000.0)
     assert body["series"][0]["values"][-1] == pytest.approx(16_105.1)
+
+
+def test_compare_start_date_includes_prior_trading_close(client):
+    response = client.post(
+        "/api/compare",
+        json=compare_body(
+            [payload("Tech", [ticker("AAA")])],
+            start=D1,
+            end=D5,
+        ),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    series = body["series"][0]
+
+    assert body["range"]["window_start"] == D1
+    assert body["range"]["baseline_date"] == D0
+    assert series["metrics"]["start_date"] == D1
+    assert series["metrics"]["baseline_date"] == D0
+    assert series["metrics"]["total_return_pct"] == pytest.approx(
+        (161.051 / 100.0 - 1.0) * 100.0, abs=1e-5
+    )
+    assert series["metrics"]["price_return_pct"] == pytest.approx(
+        series["metrics"]["total_return_pct"], abs=1e-5
+    )
 
 
 def test_compare_handles_unknown_ticker_as_basket_error(client):

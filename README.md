@@ -45,12 +45,16 @@ Basket Lab lets you:
   ends earlier, and the effective data window is reported in the chart range and
   calculation notes. **YTD is the default**, with YTD / 1Y / 3Y / 5Y / 10Y / Max
   presets. Every preset resets its end date to the latest available stored data
-  date.
+  date. Returns include the prior trading-day close as the baseline, so the
+  selected start date's return is included; YTD therefore follows the standard
+  year-to-date convention.
 - Keep the range toolbar pinned beneath the app header while scrolling; the
   index-basket sidebar remains pinned below the toolbar on wide screens.
 - Compare cumulative performance on a **growth-of-$10,000** chart; line segments
   below $10,000 use a lighter shade and a dashed line marks break-even. Summary
-  cards and tooltips also show percent returns.
+  cards show total return with **price return** (dividends excluded) in
+  parentheses, color-code CAGR consistently with Metrics detail, and tooltips
+  also show percent returns.
 - Drag horizontally across the chart to select a date span and zoom the
   comparison to that range; the date inputs and selected-window notes update
   automatically.
@@ -69,6 +73,12 @@ Basket Lab lets you:
   (with peak/trough dates), trading days, and explicit calculation notes per
   basket. Strategy runs also report trades, days invested, time invested,
   average exposure, and ending cash/invested balances.
+- **Metrics detail** shows the selected window once under the section title,
+  color-codes total return and CAGR, and expands multi-holding baskets into
+  toggleable constituent return/CAGR rows plus a per-basket cumulative chart
+  that stays visible while the holdings list scrolls. Excluding a holding here
+  is saved to the basket and refreshes every view without moving the row or
+  losing the list's scroll position.
 - Save baskets between sessions in `app/data/baskets.json`. When a database is
   first available, up to three sample baskets are generated from the sectors and
   tickers in that database (no hardcoded constituents or sector names).
@@ -277,7 +287,11 @@ market data and never call Yahoo Finance.
 and `annual_returns`, in addition to the chart values and metrics.
 `exposures` is the end-of-day target for the next interval; `positions` is the
 exposure that was in force during that date, which is what the chart tooltip
-displays.
+displays. Each metrics object also includes `price_return_pct` and
+`return_intervals`; `range` includes `window_start`, `window_end`, and
+`baseline_date`. Each constituent record also includes `return_pct` and
+`cagr_pct`, the adjusted-close return and CAGR from its first to last available
+price in the selected window.
 
 Interactive OpenAPI docs are available at <http://127.0.0.1:8000/docs>.
 

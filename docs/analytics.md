@@ -4,6 +4,21 @@ Both visualizations are built from the same strategy portfolio-value history use
 by the cumulative comparison chart and summary metrics. There is no separate
 backtest path.
 
+## Window baseline and price return
+
+- Returns use the close of the trading day immediately before the selected start
+  as their baseline. If the selected range starts on January 1, the prior
+  trading-day close is December 31, so the first selected trading date's return
+  is included.
+- The selected calendar window is kept separate from the effective trading
+  dates. For example, a calendar window of January 1–December 14 can start on
+  January 2 if January 1 is a market holiday.
+- Total return uses split/dividend-adjusted closes (`adj_close`). Price return
+  uses unadjusted closes and the same basket weights, rebalancing, and strategy
+  exposure path, so its difference from total return is dividends.
+- `price_return_pct`, `return_intervals`, and the range's `window_start`,
+  `window_end`, and `baseline_date` are exposed in the API.
+
 ## Drawdown
 
 For each trading date:
@@ -13,7 +28,8 @@ running peak = max(portfolio value from the first date through this date)
 drawdown = current portfolio value / running peak - 1
 ```
 
-- The first portfolio value establishes the initial peak.
+- The baseline portfolio value—including the prior trading-day close when one
+  is available—establishes the initial peak.
 - Cash is part of portfolio value, so a strategy that is out of the market does
   not take further investment losses while in cash.
 - Drawdown is always `0` or negative.
@@ -48,10 +64,11 @@ monthlyReturn = ending month value / beginning month value - 1
 annualReturn  = ending year value / beginning year value - 1
 ```
 
-The first month starts at the portfolio's initial value. Every later month
-starts at the previous month's ending value. Annual returns use the same chain of
-beginning and ending values. This makes monthly returns compound to the overall
-portfolio return over the covered period.
+The first month starts at the baseline portfolio value (including the prior
+trading-day close when one is available). Every later month starts at the
+previous month's ending value. Annual returns use the same chain of beginning
+and ending values. This makes monthly returns compound to the overall portfolio
+return over the covered period.
 
 - Months with no observations are omitted rather than shown as zero.
 - The first/last months and years are marked partial when the selected range does
