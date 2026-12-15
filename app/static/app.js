@@ -201,6 +201,13 @@ function toIso(date) {
   return date.toISOString().slice(0, 10);
 }
 
+function localIsoDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function formatDate(iso, short = false) {
   if (!iso) return "—";
   return (short ? fmtMonthYear : fmtLongDate).format(parseIso(iso));
@@ -535,10 +542,16 @@ async function loadMarketData({ preserve = false } = {}) {
 
   const min = meta.date_min;
   const max = meta.date_max;
-  dom.start.min = min;
-  dom.start.max = max;
-  dom.end.min = min;
-  dom.end.max = max;
+  const today = localIsoDate();
+  // Native date pickers offer a "Today" shortcut. Keep today selectable even
+  // when the stored market data ends earlier; the compare API clamps the
+  // effective window and reports the adjustment.
+  const inputMin = today < min ? today : min;
+  const inputMax = today > max ? today : max;
+  dom.start.min = inputMin;
+  dom.start.max = inputMax;
+  dom.end.min = inputMin;
+  dom.end.max = inputMax;
 
   let start = clampIso(startOfYear(max), min, max);
   let end = max;
@@ -771,7 +784,25 @@ async function handleIngestSuccess(job) {
 /* ------------------------------------------------------------------ */
 /* Events                                                              */
 /* ------------------------------------------------------------------ */
+function updateStickyOffsets() {
+  const root = document.documentElement;
+  const header = document.querySelector(".app-header");
+  const toolbar = document.querySelector(".control-card");
+  if (header) root.style.setProperty("--header-height", `${header.offsetHeight}px`);
+  if (toolbar) root.style.setProperty("--toolbar-height", `${toolbar.offsetHeight}px`);
+}
+
 function bindEvents() {
+  updateStickyOffsets();
+  if (typeof ResizeObserver !== "undefined") {
+    const stickyObserver = new ResizeObserver(updateStickyOffsets);
+    const header = document.querySelector(".app-header");
+    const toolbar = document.querySelector(".control-card");
+    if (header) stickyObserver.observe(header);
+    if (toolbar) stickyObserver.observe(toolbar);
+  }
+  window.addEventListener("resize", updateStickyOffsets);
+
   dom.presets.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-preset]");
     if (!button) return;
@@ -1020,8 +1051,8 @@ async function refresh() {
 /* ------------------------------------------------------------------ */
 function onDateInput() {
   if (!state.meta) return;
-  const min = state.meta.date_min;
-  const max = state.meta.date_max;
+  const min = dom.start.min || state.meta.date_min;
+  const max = dom.start.max || state.meta.date_max;
   const rawStart = dom.start.value || state.range.start;
   const rawEnd = dom.end.value || state.range.end;
   const start = clampIso(rawStart, min, max);

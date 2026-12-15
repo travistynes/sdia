@@ -41,8 +41,12 @@ Basket Lab lets you:
   with and without a name.
 - Add every company in the current sector filter in one click; when the filter is
   "All sectors", this selects all constituents in the database.
-- Pick a start/end date within the dataset bounds. **YTD is the default**, with
-  YTD / 1Y / 3Y / 5Y / 10Y / Max presets.
+- Pick a start/end date; the calendar can select today even if stored market data
+  ends earlier, and the effective data window is reported in the chart range and
+  calculation notes. **YTD is the default**, with YTD / 1Y / 3Y / 5Y / 10Y / Max
+  presets.
+- Keep the range toolbar pinned beneath the app header while scrolling; the
+  index-basket sidebar remains pinned below the toolbar on wide screens.
 - Compare cumulative performance on a **growth-of-$10,000** chart; summary cards
   and tooltips also show percent returns.
 - Review a drawdown area plot drawn in the lower region of the same chart as the

@@ -21,6 +21,8 @@
   --grid-strong: #2b3d5c;
   --axis: #7e8da6;
   --tooltip-bg: #020617;
+  --header-height: 61px;
+  --toolbar-height: 78px;
   --radius: 14px;
   --radius-sm: 10px;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset,
@@ -2346,6 +2348,9 @@ code {
 
 /* Controls ---------------------------------------------------------- */
 .control-card {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 20;
   border-color: var(--border);
   background: linear-gradient(180deg, rgba(14, 24, 42, 0.96), rgba(9, 16, 29, 0.96));
 }
@@ -2521,8 +2526,8 @@ select:disabled {
 
 /* Basket sidebar ---------------------------------------------------- */
 .baskets-panel {
-  top: 72px;
-  max-height: calc(100vh - 88px);
+  top: calc(var(--header-height) + var(--toolbar-height) + 8px);
+  max-height: calc(100vh - var(--header-height) - var(--toolbar-height) - 24px);
   background: linear-gradient(180deg, rgba(13, 23, 40, 0.97), rgba(9, 16, 29, 0.97));
 }
 
@@ -3428,5 +3433,12 @@ select:disabled {
     scroll-behavior: auto !important;
     animation: none !important;
     transition: none !important;
+  }
+}
+
+@media (max-width: 720px) {
+  .control-card {
+    position: static;
+    top: auto;
   }
 }
