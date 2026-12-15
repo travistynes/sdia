@@ -1,6 +1,6 @@
 # Drawdown and monthly-return analytics
 
-Both visualizations are built from the same strategy portfolio-value history used
+Both visualizations are built from the same basket portfolio-value history used
 by the cumulative comparison chart and summary metrics. There is no separate
 backtest path.
 
@@ -14,8 +14,8 @@ backtest path.
   dates. For example, a calendar window of January 1–December 14 can start on
   January 2 if January 1 is a market holiday.
 - Total return uses split/dividend-adjusted closes (`adj_close`). Price return
-  uses unadjusted closes and the same basket weights, rebalancing, and strategy
-  exposure path, so its difference from total return is dividends.
+  uses unadjusted closes and the same basket weights and rebalancing, so its
+  difference from total return is dividends.
 - `price_return_pct`, `return_intervals`, and the range's `window_start`,
   `window_end`, and `baseline_date` are exposed in the API.
 
@@ -30,8 +30,8 @@ drawdown = current portfolio value / running peak - 1
 
 - The baseline portfolio value—including the prior trading-day close when one
   is available—establishes the initial peak.
-- Cash is part of portfolio value, so a strategy that is out of the market does
-  not take further investment losses while in cash.
+- Baskets are fully invested (buy-and-hold), so portfolio value follows the
+  evolving basket without a cash allocation.
 - Drawdown is always `0` or negative.
 - The minimum drawdown over the window is the existing `max_drawdown_pct`
   summary metric.
@@ -77,7 +77,7 @@ return over the covered period.
 - Partial cells show an asterisk in the heatmap and `"partial": true` in the API.
 - Monthly cells use a fixed ±5% red-to-green scale; annual cells use a fixed
   ±20% scale. The scales are shared by all baskets so colors mean the same thing
-  when switching baskets.
+  across expanded baskets.
 
 API series fields:
 
@@ -86,6 +86,5 @@ API series fields:
 - `annual_returns`: list of records with `year`, `return_pct`, `start_value`,
   `end_value`, `partial`, `start_date`, and `end_date`.
 
-The heatmap displays one basket at a time through the **Basket** selector. The
-selector lists every compared basket with its strategy, and updates whenever the
-comparison is recalculated.
+The heatmap is shown for each expanded basket in **Metrics detail**, beneath that
+basket's cumulative chart. It updates whenever the comparison is recalculated.

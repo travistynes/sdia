@@ -24,6 +24,7 @@ from app.returns import (
     ComputationError,
     TickerSpec,
     compare_baskets,
+    compute_basket,
 )
 from app.strategies import (
     DEFAULT_STRATEGY,
@@ -63,6 +64,12 @@ class BasketPayload(BaseModel):
 
 class CompareBasket(BasketPayload):
     id: str | None = None
+
+
+class BasketSelectionPayload(BaseModel):
+    basket_ids: list[str] = Field(default_factory=list)
+
+    model_config = {"extra": "ignore"}
 
 
 class StrategyUpdate(BaseModel):
@@ -353,11 +360,20 @@ def create_app(
         if database is None and not store.path.exists():
             # Do not create an empty basket file before the database exists;
             # that would prevent data-aware sample seeding after a build.
-            return {"baskets": [], "count": 0}
+            return {"baskets": [], "count": 0, "selected_basket_ids": []}
         if seed_samples and database is not None:
             seed_sample_baskets(store, database.meta()["tickers"])
         baskets = store.list()
-        return {"baskets": baskets, "count": len(baskets)}
+        return {
+            "baskets": baskets,
+            "count": len(baskets),
+            "selected_basket_ids": store.selected_ids(),
+        }
+
+    @app.put("/api/basket-selection")
+    def update_basket_selection(payload: BasketSelectionPayload) -> dict[str, Any]:
+        selected = store.set_selected_ids(payload.basket_ids)
+        return {"selected_basket_ids": selected}
 
     @app.post("/api/baskets", status_code=201)
     def create_basket(payload: BasketPayload) -> dict[str, Any]:
@@ -451,6 +467,41 @@ def create_app(
             )
         except ComputationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/constituent-series")
+    def constituent_series(ticker: str, start: date, end: date) -> dict[str, Any]:
+        database = get_db()
+        symbol = ticker.strip().upper()
+        if not symbol:
+            raise HTTPException(status_code=422, detail="Ticker cannot be blank.")
+        info = database.ticker_lookup().get(symbol, {})
+        name = info.get("name", symbol)
+        spec = BasketSpec(
+            id=f"constituent-{symbol}",
+            name=name,
+            color=PALETTE[0],
+            weighting="equal",
+            tickers=(TickerSpec(symbol),),
+            rebalance="quarterly",
+            strategy=DEFAULT_STRATEGY,
+        )
+        try:
+            result = compute_basket(
+                database.prices(),
+                spec,
+                start,
+                end,
+                names={symbol: name},
+            )
+        except ComputationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "ticker": symbol,
+            "name": name,
+            "dates": [day.isoformat() for day in result.dates],
+            "index_values": [round(float(value), 6) for value in result.index_values],
+            "return_pct": result.metrics["total_return_pct"],
+        }
 
     return app
 

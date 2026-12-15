@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Build custom stock baskets from stocks.sqlite and compare adjusted-close returns under pluggable investment strategies."
+      content="Build custom stock baskets from stocks.sqlite and compare adjusted-close total returns and price returns."
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261214m" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261214p" />
   </head>
   <body>
     <header class="app-header">
@@ -135,7 +135,7 @@
             <div class="panel-heading">
               <div>
                 <h2 id="metrics-heading">Summary metrics</h2>
-                <p class="subtle" id="metrics-note">Per-basket strategy, return, CAGR, and drawdown</p>
+                <p class="subtle" id="metrics-note">Per-basket total/price return, CAGR, and drawdown</p>
               </div>
             </div>
             <div class="metric-grid" id="metric-cards"></div>
@@ -173,65 +173,11 @@
               price return, which excludes dividends. Constituents enter when their first price becomes
               available and leave if their price history ends before the period ends;
               additions, exits, and periodic rebalances adjust holdings without changing
-              the index level. Strategy signals use completed basket returns and are
-              applied from the next trading day. Cumulative segments below the
-              $10,000 starting value use a lighter shade; the dashed line marks that
-              break-even level. Drag across the chart to zoom to a date range.
+              the index level. Cumulative segments below the $10,000 starting value
+              use a lighter shade; the dashed line marks that break-even level.
+              Drag across the chart to zoom to a date range.
               These are not official benchmark indices. Missing prices are carried
               forward after entry.
-            </p>
-          </section>
-
-          <section
-            class="card panel heatmap-panel"
-            id="heatmap-panel"
-            aria-labelledby="heatmap-heading"
-          >
-            <div class="chart-head">
-              <div>
-                <h2 id="heatmap-heading">Monthly Returns</h2>
-                <p class="subtle" id="heatmap-subtitle">
-                  Monthly and annual returns from actual portfolio values
-                </p>
-              </div>
-              <label class="field heatmap-select-field">
-                <span class="field-label">Basket</span>
-                <select
-                  id="heatmap-series"
-                  aria-label="Basket shown in the monthly returns heatmap"
-                  disabled
-                ></select>
-              </label>
-            </div>
-            <div class="heatmap-scales" aria-label="Heatmap color scales">
-              <div class="heatmap-scale">
-                <span class="heatmap-scale-label">Monthly</span>
-                <span>-5%</span>
-                <span class="heatmap-scale-bar" aria-hidden="true"></span>
-                <span>+5%</span>
-              </div>
-              <div class="heatmap-scale">
-                <span class="heatmap-scale-label">Annual</span>
-                <span>-20%</span>
-                <span class="heatmap-scale-bar" aria-hidden="true"></span>
-                <span>+20%</span>
-              </div>
-            </div>
-            <div class="heatmap-wrap" id="heatmap-wrap">
-              <div class="heatmap-scroll">
-                <table class="heatmap-table" id="heatmap-table" hidden>
-                  <thead id="heatmap-head"></thead>
-                  <tbody id="heatmap-body"></tbody>
-                </table>
-              </div>
-              <div class="chart-tooltip heatmap-tooltip" id="heatmap-tooltip" hidden></div>
-              <div class="heatmap-empty" id="heatmap-empty" hidden></div>
-            </div>
-            <p class="disclaimer">
-              Monthly returns compound the actual daily portfolio values; annual
-              returns use the same values. Both color scales are fixed across
-              baskets. An asterisk marks a partial month or year. Months without
-              available data are left blank.
             </p>
           </section>
 
@@ -247,39 +193,24 @@
                 <thead>
                   <tr>
                     <th scope="col">Basket</th>
-                    <th scope="col">Strategy</th>
                     <th scope="col">Constituents</th>
                     <th scope="col" class="num">Total return</th>
                     <th
                       scope="col"
                       class="num"
-                      title="Final value of $10,000 invested at the basket's effective start date"
+                      title="Final value of $10,000 from the prior trading-day close"
                     >
                       Growth of $10,000
                     </th>
                     <th scope="col" class="num">CAGR</th>
                     <th scope="col" class="num">Max drawdown</th>
                     <th scope="col" class="num">Days</th>
-                    <th
-                      scope="col"
-                      class="num"
-                      title="Strategy trades, including the initial allocation"
-                    >
-                      Trades
-                    </th>
-                    <th
-                      scope="col"
-                      class="num"
-                      title="Trading days with exposure and percentage of return intervals invested"
-                    >
-                      Days invested
-                    </th>
                     <th scope="col">Notes</th>
                   </tr>
                 </thead>
                 <tbody id="metrics-tbody">
                   <tr>
-                    <td colspan="11" class="table-empty">No comparison loaded yet.</td>
+                    <td colspan="8" class="table-empty">No comparison loaded yet.</td>
                   </tr>
                 </tbody>
               </table>
@@ -350,14 +281,6 @@
               </span>
             </label>
 
-            <label class="field strategy-field">
-              <span class="field-label">Investment strategy</span>
-              <select id="editor-strategy"></select>
-              <span class="field-hint" id="editor-strategy-hint">
-                Determines when capital is invested and when it is held in cash.
-              </span>
-            </label>
-
             <div class="search-block">
               <label class="field">
                 <span class="field-label">Add stocks</span>
@@ -417,6 +340,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261214m"></script>
+    <script src="/static/app.js?v=20261214p"></script>
   </body>
 </html>

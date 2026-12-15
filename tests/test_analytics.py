@@ -99,35 +99,6 @@ def test_drawdown_that_never_recovers_previous_peak():
     assert result.metrics["max_drawdown_pct"] == pytest.approx(-25.0)
 
 
-def test_drawdown_uses_strategy_portfolio_values_not_underlying_basket():
-    prices = frame(
-        {"AAA": [100.0, 110.0, 99.0, 90.0, 99.0, 108.9]},
-        [
-            "2020-01-02", "2020-01-03", "2020-01-06",
-            "2020-01-07", "2020-01-08", "2020-01-09",
-        ],
-    )
-    result = compute_basket(
-        prices, spec(strategy="daily_momentum"), "2020-01-02", "2020-01-09"
-    )
-
-    assert result.index_values.tolist() == pytest.approx(
-        [1.0, 1.10, 0.99, 0.99, 0.99, 1.089]
-    )
-    assert result.drawdown_peaks.tolist() == pytest.approx(
-        [1.0, 1.10, 1.10, 1.10, 1.10, 1.10]
-    )
-    assert result.drawdowns.tolist() == pytest.approx(
-        [0.0, 0.0, -0.10, -0.10, -0.10, -0.01]
-    )
-    assert result.metrics["max_drawdown_pct"] == pytest.approx(-10.0)
-
-    basket_peaks = np.maximum.accumulate(result.basket_index_values)
-    basket_drawdowns = result.basket_index_values / basket_peaks - 1.0
-    assert basket_drawdowns.min() == pytest.approx(-0.181818, abs=1e-5)
-    assert result.drawdowns.min() > basket_drawdowns.min()
-
-
 def test_max_drawdown_metric_matches_minimum_drawdown_series():
     prices = frame(
         {"AAA": [100.0, 120.0, 90.0, 110.0, 80.0, 130.0]},
@@ -223,26 +194,6 @@ def test_monthly_return_uses_compounded_values_not_average_daily_returns(
         10_000.0 * (1.0 + expected_monthly_pct / 100.0), abs=0.01
     )
     assert entry["partial"] is False
-
-
-def test_monthly_returns_reflect_a_strategy_holding_cash_part_of_the_month():
-    prices = frame(
-        {"AAA": [100.0, 110.0, 99.0, 108.9, 98.01]},
-        ["2023-01-30", "2023-01-31", "2023-02-01", "2023-02-02", "2023-02-03"],
-    )
-    momentum = compute_basket(
-        prices, spec(strategy="daily_momentum"), "2023-01-30", "2023-02-03"
-    )
-    buy_hold = compute_basket(
-        prices, spec(strategy="buy_and_hold"), "2023-01-30", "2023-02-03"
-    )
-
-    momentum_feb = next(entry for entry in momentum.monthly_returns if entry["month"] == 2)
-    buy_hold_feb = next(entry for entry in buy_hold.monthly_returns if entry["month"] == 2)
-    assert momentum_feb["return_pct"] == pytest.approx(-19.0, abs=1e-6)
-    assert buy_hold_feb["return_pct"] == pytest.approx(-10.9, abs=1e-6)
-    assert momentum_feb["start_value"] == pytest.approx(11_000.0)
-    assert momentum_feb["end_value"] == pytest.approx(8_910.0)
 
 
 def test_partial_months_at_range_boundaries_and_full_interior_month():

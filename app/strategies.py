@@ -13,8 +13,8 @@ resulting position is applied from D's close onward, so the portfolio earns the
 return from D to D+1 only when it was already invested going into that interval.
 This is the standard one-day execution delay that avoids look-ahead bias.
 
-Exposure is a fraction from 0.0 to 1.0. The interface deliberately allows
-fractional exposure; the two initial strategies only use 0% or 100%.
+Exposure is a fraction from 0.0 to 1.0. Buy-and-hold is the only shipped
+strategy and always stays fully invested.
 """
 
 from __future__ import annotations
@@ -37,10 +37,9 @@ class BasketMarketData:
     """Basket-level history a strategy may inspect at a decision point.
 
     ``basket_returns[i]`` is the completed return from ``dates[i - 1]`` to
-    ``dates[i]``. The first entry is ``0.0`` because the selected window starts
-    at the first available close and has no previous close inside the window.
-    Strategies must only inspect history through ``current_date``; the engine
-    never exposes later observations in a decision.
+    ``dates[i]``. The first entry is ``0.0`` for the strategy's initial baseline
+    date. Strategies must only inspect history through ``current_date``; the
+    engine never exposes later observations in a decision.
 
     Values are read-only views of the underlying basket, i.e. the basket as it
     would look if it were always 100% invested. The strategy decides exposure
@@ -172,37 +171,8 @@ class BuyAndHoldStrategy(InvestmentStrategy):
         return 1.0
 
 
-class DailyMomentumStrategy(InvestmentStrategy):
-    """Long the basket after an up day, cash after a down day."""
-
-    id = "daily_momentum"
-    name = "Daily Momentum (Long/Cash)"
-    short_name = "Daily Momentum"
-    description = (
-        "Start invested. After each close, stay invested when the basket rose, "
-        "move fully to cash when it fell, and hold the previous position when "
-        "the return was exactly zero. The new position starts at the next close, "
-        "so no same-day signal is traded on that day's close."
-    )
-
-    def calculate_exposure(
-        self,
-        market_data: BasketMarketData,
-        current_date: date,
-        state: StrategyState,
-    ) -> float:
-        day_return = market_data.return_on(current_date)
-        if day_return > 0.0:
-            return 1.0
-        if day_return < 0.0:
-            return 0.0
-        # Exactly flat: maintain the position that was already in force.
-        return state.exposure
-
-
 _STRATEGIES: tuple[InvestmentStrategy, ...] = (
     BuyAndHoldStrategy(),
-    DailyMomentumStrategy(),
 )
 _REGISTRY: dict[str, InvestmentStrategy] = {
     strategy.id: strategy for strategy in _STRATEGIES
@@ -259,7 +229,6 @@ __all__ = [
     "STRATEGY_IDS",
     "BasketMarketData",
     "BuyAndHoldStrategy",
-    "DailyMomentumStrategy",
     "InvestmentStrategy",
     "StrategyError",
     "StrategyState",

@@ -977,22 +977,6 @@ def _compute_basket_single(
             "Single-stock basket: returns reflect one stock, not a diversified basket."
         )
 
-    if strategy_run.strategy_id != DEFAULT_STRATEGY:
-        if has_lookback:
-            timing_note = (
-                f"returns are measured from the {baseline_date.isoformat()} close "
-                "so the first selected date's return is included."
-            )
-        else:
-            timing_note = (
-                "the first date is the initial allocation and does not have a prior "
-                "close in the window."
-            )
-        warnings.append(
-            f"Strategy: {strategy_run.strategy_name}. Exposure is decided from each "
-            f"completed basket return and applied from the next trading day; {timing_note}"
-        )
-
     # Final target weights are computed only across holdings still active at the
     # end. Exited constituents have zero weight after their proceeds are
     # reallocated.

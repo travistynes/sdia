@@ -94,12 +94,12 @@ def test_create_update_delete_and_persistence(tmp_path: Path):
         weighting="equal",
         tickers=[{"ticker": "CCC", "weight": 1.0, "excluded": True}],
         rebalance="monthly",
-        strategy="daily_momentum",
+        strategy="buy_and_hold",
     )
     assert updated["name"] == "Renamed"
     assert updated["weighting"] == "equal"
     assert updated["rebalance"] == "monthly"
-    assert updated["strategy"] == "daily_momentum"
+    assert updated["strategy"] == "buy_and_hold"
     assert updated["created_at"] == created["created_at"]
 
     assert reloaded.delete(created["id"]) is True
@@ -131,11 +131,11 @@ def test_strategy_selection_persists_and_is_copied(tmp_path: Path):
         "Momentum basket",
         "equal",
         TICKERS,
-        strategy="daily_momentum",
+        strategy="buy_and_hold",
     )
 
-    assert BasketStore(path).get(basket["id"])["strategy"] == "daily_momentum"
-    assert store.duplicate(basket["id"])["strategy"] == "daily_momentum"
+    assert BasketStore(path).get(basket["id"])["strategy"] == "buy_and_hold"
+    assert store.duplicate(basket["id"])["strategy"] == "buy_and_hold"
 
 
 def test_update_strategy_leaves_the_rest_of_the_basket_unchanged(tmp_path: Path):
@@ -143,17 +143,17 @@ def test_update_strategy_leaves_the_rest_of_the_basket_unchanged(tmp_path: Path)
     store = BasketStore(path)
     basket = store.create("Momentum basket", "custom", TICKERS, color="#123456")
 
-    updated = store.update_strategy(basket["id"], "daily_momentum")
+    updated = store.update_strategy(basket["id"], "buy_and_hold")
 
-    assert updated["strategy"] == "daily_momentum"
+    assert updated["strategy"] == "buy_and_hold"
     assert updated["name"] == basket["name"]
     assert updated["weighting"] == basket["weighting"]
     assert updated["tickers"] == basket["tickers"]
     assert updated["color"] == basket["color"]
-    assert BasketStore(path).get(basket["id"])["strategy"] == "daily_momentum"
+    assert BasketStore(path).get(basket["id"])["strategy"] == "buy_and_hold"
 
     with pytest.raises(BasketStoreError, match="not found"):
-        store.update_strategy("does-not-exist", "daily_momentum")
+        store.update_strategy("does-not-exist", "buy_and_hold")
 
 
 def test_duplicate_missing_basket_raises(tmp_path: Path):
@@ -187,6 +187,7 @@ def test_old_store_without_rebalance_is_migrated_in_memory(tmp_path: Path):
 
     assert store.get("legacy")["rebalance"] == "quarterly"
     assert store.get("legacy")["strategy"] == "buy_and_hold"
+    assert store.selected_ids() == []
 
 
 def test_corrupt_store_raises_clear_error(tmp_path: Path):
@@ -196,6 +197,50 @@ def test_corrupt_store_raises_clear_error(tmp_path: Path):
 
     with pytest.raises(BasketStoreError, match="Could not read basket store"):
         store.list()
+
+
+def test_removed_daily_momentum_strategy_normalizes_to_buy_and_hold(tmp_path: Path):
+    path = tmp_path / "baskets.json"
+    path.write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "baskets": [
+                    {
+                        "id": "legacy-momentum",
+                        "name": "Legacy momentum",
+                        "color": "#2563eb",
+                        "weighting": "equal",
+                        "rebalance": "quarterly",
+                        "strategy": "daily_momentum",
+                        "tickers": TICKERS,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    stored = BasketStore(path).get("legacy-momentum")
+    assert stored["strategy"] == "buy_and_hold"
+
+
+def test_basket_selection_persists_and_can_be_empty(tmp_path: Path):
+    path = tmp_path / "baskets.json"
+    store = BasketStore(path)
+    first = store.create("One", "equal", TICKERS)
+    second = store.create("Two", "equal", TICKERS)
+    third = store.create("Three", "equal", TICKERS)
+
+    assert store.selected_ids() == []
+    selected = store.set_selected_ids(
+        [third["id"], first["id"], "missing", second["id"], first["id"]]
+    )
+    assert selected == [third["id"], first["id"], second["id"]]
+    assert BasketStore(path).selected_ids() == selected
+
+    assert store.set_selected_ids([]) == []
+    assert BasketStore(path).selected_ids() == []
 
 
 def test_store_file_has_versioned_atomic_format(tmp_path: Path):

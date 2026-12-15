@@ -48,7 +48,7 @@ class BasketStore:
     # Internal file helpers
     # ------------------------------------------------------------------
     def _empty_state(self) -> dict[str, Any]:
-        return {"format_version": 1, "baskets": []}
+        return {"format_version": 1, "baskets": [], "selected_basket_ids": []}
 
     def _read_locked(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -74,6 +74,23 @@ class BasketStore:
                 basket["rebalance"] = DEFAULT_REBALANCE
             if basket.get("strategy") not in STRATEGY_IDS:
                 basket["strategy"] = DEFAULT_STRATEGY
+        known_ids = {
+            basket["id"]
+            for basket in raw["baskets"]
+            if isinstance(basket, dict) and isinstance(basket.get("id"), str)
+        }
+        selected = raw.get("selected_basket_ids")
+        if not isinstance(selected, list):
+            selected = []
+        cleaned: list[str] = []
+        for basket_id in selected:
+            if (
+                isinstance(basket_id, str)
+                and basket_id in known_ids
+                and basket_id not in cleaned
+            ):
+                cleaned.append(basket_id)
+        raw["selected_basket_ids"] = cleaned
         return raw
 
     def _write_locked(self, state: dict[str, Any]) -> None:
@@ -116,6 +133,28 @@ class BasketStore:
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
             return self._read_locked()["baskets"]
+
+    def selected_ids(self) -> list[str]:
+        """Return persisted selected basket IDs."""
+        with self._lock:
+            return list(self._read_locked().get("selected_basket_ids") or [])
+
+    def set_selected_ids(self, basket_ids: list[str]) -> list[str]:
+        """Persist the ordered basket selection, allowing an explicit empty list."""
+        with self._lock:
+            state = self._read_locked()
+            known_ids = {basket["id"] for basket in state["baskets"]}
+            selected: list[str] = []
+            for basket_id in basket_ids:
+                if (
+                    isinstance(basket_id, str)
+                    and basket_id in known_ids
+                    and basket_id not in selected
+                ):
+                    selected.append(basket_id)
+            state["selected_basket_ids"] = selected
+            self._write_locked(state)
+            return selected
 
     def get(self, basket_id: str) -> dict[str, Any] | None:
         with self._lock:

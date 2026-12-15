@@ -30,21 +30,6 @@ const LEGACY_COLOR_MAP = {
 const MAX_COMPARE = 10;
 const DISPLAY_MODE = "growth_10k";
 const SVG_NS = "http://www.w3.org/2000/svg";
-const DEFAULT_STRATEGY = "buy_and_hold";
-const FALLBACK_STRATEGIES = [
-  {
-    id: "buy_and_hold",
-    name: "Buy and Hold",
-    short_name: "Buy & Hold",
-    description: "Stay fully invested for the whole window.",
-  },
-  {
-    id: "daily_momentum",
-    name: "Daily Momentum (Long/Cash)",
-    short_name: "Daily Momentum",
-    description: "Hold the basket after an up day and cash after a down day.",
-  },
-];
 const REBALANCE_LABELS = {
   none: "No periodic rebalance",
   monthly: "Monthly rebalance",
@@ -97,15 +82,6 @@ const dom = {
   showAll: $("#show-all-btn"),
   download: $("#download-csv"),
   detailRange: $("#detail-range"),
-  heatmapPanel: $("#heatmap-panel"),
-  heatmapSubtitle: $("#heatmap-subtitle"),
-  heatmapSelect: $("#heatmap-series"),
-  heatmapWrap: $("#heatmap-wrap"),
-  heatmapTable: $("#heatmap-table"),
-  heatmapHead: $("#heatmap-head"),
-  heatmapBody: $("#heatmap-body"),
-  heatmapTooltip: $("#heatmap-tooltip"),
-  heatmapEmpty: $("#heatmap-empty"),
   metricsBody: $("#metrics-tbody"),
   dialog: $("#editor-dialog"),
   form: $("#editor-form"),
@@ -113,8 +89,6 @@ const dom = {
   editorClose: $("#editor-close"),
   editorName: $("#editor-name"),
   editorRebalance: $("#editor-rebalance"),
-  editorStrategy: $("#editor-strategy"),
-  editorStrategyHint: $("#editor-strategy-hint"),
   editorError: $("#editor-error"),
   editorDelete: $("#editor-delete"),
   editorCancel: $("#editor-cancel"),
@@ -140,7 +114,6 @@ const state = {
   meta: null,
   tickers: [],
   sectors: [],
-  strategies: [],
   baskets: [],
   activeIds: new Set(),
   hiddenIds: new Set(),
@@ -154,9 +127,11 @@ const state = {
   editor: null,
   chartGeometry: null,
   chartDrag: null,
-  heatmapSeriesId: null,
-  heatmapCells: new Map(),
   hoverIndex: null,
+  constituentHover: null,
+  constituentSeriesCache: new Map(),
+  constituentHoverSeq: 0,
+  selectionSaveChain: Promise.resolve(),
   refreshTimer: null,
   toastTimer: null,
   dbAvailable: false,
@@ -298,32 +273,6 @@ function colorOf(basket) {
 
 function seriesColor(series) {
   return displayColor(series?.color) || colorOf(series);
-}
-
-function strategyOptions() {
-  const strategies =
-    Array.isArray(state.strategies) && state.strategies.length
-      ? state.strategies
-      : FALLBACK_STRATEGIES;
-  return strategies.filter((strategy) => strategy && strategy.id);
-}
-
-function strategyById(id) {
-  return (
-    strategyOptions().find((strategy) => strategy.id === id) ||
-    strategyOptions().find((strategy) => strategy.id === DEFAULT_STRATEGY) ||
-    FALLBACK_STRATEGIES[0]
-  );
-}
-
-function strategyShortName(id) {
-  const strategy = strategyById(id);
-  return strategy.short_name || strategy.name || id || "Buy & Hold";
-}
-
-function strategyName(id) {
-  const strategy = strategyById(id);
-  return strategy.name || strategy.short_name || id || "Buy and Hold";
 }
 
 /* ------------------------------------------------------------------ */
@@ -491,7 +440,6 @@ function showDatabaseUnavailable(status) {
   state.meta = null;
   state.tickers = [];
   state.sectors = [];
-  state.strategies = [];
   state.baskets = [];
   state.activeIds.clear();
   state.result = null;
@@ -533,11 +481,12 @@ async function loadMarketData({ preserve = false } = {}) {
   ]);
   state.meta = meta;
   state.tickers = meta.tickers || [];
-  state.strategies = meta.strategies || FALLBACK_STRATEGIES;
   state.sectors = [...new Set(state.tickers.map((ticker) => ticker.sector))]
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
   state.baskets = basketData.baskets || [];
+  state.constituentSeriesCache.clear();
+  state.constituentHover = null;
 
   if (previous) {
     state.hiddenIds = previous.hiddenIds;
@@ -595,17 +544,17 @@ async function loadMarketData({ preserve = false } = {}) {
   dom.end.value = end;
 
   renderSectorOptions();
-  const preservedActive = previous
-    ? state.baskets
-        .filter((basket) => previous.activeIds.has(basket.id))
-        .map((basket) => basket.id)
-        .slice(0, MAX_COMPARE)
+  const knownBasketIds = new Set(state.baskets.map((basket) => basket.id));
+  const storedActive = Array.isArray(basketData.selected_basket_ids)
+    ? basketData.selected_basket_ids.filter(
+      (id, index, ids) =>
+        knownBasketIds.has(id) && ids.indexOf(id) === index
+    )
     : [];
-  state.activeIds = new Set(
-    preservedActive.length
-      ? preservedActive
-      : state.baskets.slice(0, 3).map((basket) => basket.id)
-  );
+  const initialActive = previous
+    ? Array.from(previous.activeIds).filter((id) => knownBasketIds.has(id))
+    : storedActive;
+  state.activeIds = new Set(initialActive.slice(0, MAX_COMPARE));
   state.result = null;
 
   dom.datasetBadge.textContent = `${meta.database} · ${nf.format(
@@ -830,18 +779,16 @@ function bindEvents() {
     drawChart();
   });
   dom.download.addEventListener("click", downloadCsv);
-  dom.metricsBody.addEventListener("change", onMetricsStrategyChange);
   dom.metricsBody.addEventListener("change", onMetricsConstituentToggle);
   dom.metricsBody.addEventListener("click", onMetricsTableClick);
-  dom.heatmapSelect.addEventListener("change", onHeatmapSeriesChange);
+  dom.metricsBody.addEventListener("mouseover", onConstituentHover);
+  dom.metricsBody.addEventListener("mouseout", onConstituentLeave);
 
   dom.chart.addEventListener("pointermove", onChartPointerMove);
   dom.chart.addEventListener("pointerleave", hideHover);
   dom.chart.addEventListener("pointerdown", onChartPointerDown);
   dom.chart.addEventListener("pointerup", onChartPointerUp);
   dom.chart.addEventListener("pointercancel", onChartPointerCancel);
-  dom.heatmapWrap.addEventListener("mousemove", onHeatmapPointerMove);
-  dom.heatmapWrap.addEventListener("mouseleave", hideHeatmapTooltip);
 
   if (typeof ResizeObserver !== "undefined") {
     let frame = null;
@@ -866,12 +813,6 @@ function bindEvents() {
   dom.editorRebalance.addEventListener("change", () => {
     if (state.editor) state.editor.rebalance = dom.editorRebalance.value;
   });
-  dom.editorStrategy.addEventListener("change", () => {
-    if (!state.editor) return;
-    state.editor.strategy = dom.editorStrategy.value;
-    updateStrategyHint();
-  });
-
   $$('input[name="weighting"]').forEach((input) => {
     input.addEventListener("change", () => {
       if (!state.editor || !input.checked) return;
@@ -989,7 +930,6 @@ function setLoading(loading) {
   state.loading = loading;
   dom.chartPanel.classList.toggle("is-loading", loading);
   dom.chartWrap.setAttribute("aria-busy", String(loading));
-  dom.heatmapWrap.classList.toggle("is-loading", loading);
 }
 
 async function refresh() {
@@ -1016,7 +956,6 @@ async function refresh() {
   state.uiError = null;
   setLoading(true);
   updateChartSubtitle();
-  updateHeatmapSubtitle();
 
   const payload = {
     start: state.range.start,
@@ -1028,7 +967,6 @@ async function refresh() {
       color: colorOf(basket),
       weighting: basket.weighting,
       rebalance: basket.rebalance || "quarterly",
-      strategy: basket.strategy || DEFAULT_STRATEGY,
       tickers: basket.tickers,
     })),
   };
@@ -1176,7 +1114,6 @@ function renderBasketList() {
       const active = state.activeIds.has(basket.id);
       const included = basket.tickers.filter((ticker) => !ticker.excluded).length;
       const weighting = basket.weighting === "custom" ? "Custom weights" : "Equal weight";
-      const strategy = strategyShortName(basket.strategy);
       return `
         <div class="basket-item ${active ? "is-active" : ""}" data-basket-id="${escapeHtml(
           basket.id
@@ -1197,7 +1134,6 @@ function renderBasketList() {
                 ${included} stock${included === 1 ? "" : "s"} · ${weighting}
               </span>
             </span>
-            <span class="basket-strategy">${escapeHtml(strategy)}</span>
           </button>
           <div class="basket-actions">
             <button type="button" data-action="duplicate" title="Duplicate basket">Copy</button>
@@ -1242,7 +1178,24 @@ function toggleBasket(basketId, selected) {
     state.activeIds.delete(basketId);
   }
   renderBasketList();
+  persistSelection();
   refresh();
+}
+
+function persistSelection() {
+  const basketIds = Array.from(state.activeIds);
+  state.selectionSaveChain = state.selectionSaveChain
+    .catch(() => {})
+    .then(() =>
+      api("/api/basket-selection", {
+        method: "PUT",
+        body: JSON.stringify({ basket_ids: basketIds }),
+      })
+    )
+    .catch((error) => {
+      toast(error.message, true);
+    });
+  return state.selectionSaveChain;
 }
 
 async function duplicateBasket(basketId) {
@@ -1251,8 +1204,13 @@ async function duplicateBasket(basketId) {
       method: "POST",
     });
     state.baskets.push(copy);
-    if (state.activeIds.size < MAX_COMPARE) state.activeIds.add(copy.id);
+    let selectionChanged = false;
+    if (state.activeIds.size < MAX_COMPARE) {
+      state.activeIds.add(copy.id);
+      selectionChanged = true;
+    }
     renderBasketList();
+    if (selectionChanged) persistSelection();
     toast(`Duplicated as “${copy.name}”.`);
     await refresh();
   } catch (error) {
@@ -1267,9 +1225,10 @@ async function deleteBasket(basketId) {
   try {
     await api(`/api/baskets/${encodeURIComponent(basketId)}`, { method: "DELETE" });
     state.baskets = state.baskets.filter((item) => item.id !== basketId);
-    state.activeIds.delete(basketId);
+    const selectionChanged = state.activeIds.delete(basketId);
     state.hiddenIds.delete(basketId);
     renderBasketList();
+    if (selectionChanged) persistSelection();
     toast(`Deleted “${basket.name}”.`);
     await refresh();
   } catch (error) {
@@ -1288,10 +1247,8 @@ function renderAll() {
   updateDetailRange();
   updateRangeNote();
   updateChartSubtitle();
-  updateHeatmapSubtitle();
   updateDownloadButton();
   drawChart();
-  renderHeatmap();
 }
 
 function renderAlerts() {
@@ -1332,8 +1289,6 @@ function renderMetricCards() {
     const range = result.range || {};
     const periodStart = range.window_start || metrics.start_date;
     const periodEnd = range.window_end || metrics.end_date;
-    const returnIntervals =
-      metrics.return_intervals ?? Math.max(0, (metrics.trading_days ?? 1) - 1);
     const warningBlock = renderWarningDetails(series.warnings);
     const used = summary.included_count ?? 0;
     const requested = summary.requested_count ?? used;
@@ -1346,16 +1301,11 @@ function renderMetricCards() {
       REBALANCE_LABELS.quarterly;
     const weightingLabel =
       series.weighting === "custom" ? "Custom weights" : "Equal weight";
-    const strategyLabel = strategyShortName(series.strategy);
-    const strategyTitle = strategyName(series.strategy);
     cards.push(`
       <article class="metric-card" style="--c:${colorOf({ ...series, color: series.color })}">
         <div class="metric-head">
           <span class="series-dot" style="--c:${seriesColor(series)}"></span>
           <h3 title="${escapeHtml(series.name)}">${escapeHtml(series.name)}</h3>
-          <span class="metric-badge" title="${escapeHtml(strategyTitle)}">${escapeHtml(
-            strategyLabel
-          )}</span>
         </div>
         <div class="metric-total ${totalClass}">
           ${fmtPct(metrics.total_return_pct)}
@@ -1392,18 +1342,6 @@ function renderMetricCards() {
           <div>
             <dt>Trading days</dt>
             <dd>${nf.format(metrics.trading_days ?? 0)}</dd>
-          </div>
-          <div>
-            <dt>Trades</dt>
-            <dd title="Includes the initial allocation; ${nf.format(
-              metrics.strategy_trade_count ?? 0
-            )} trade(s) after it">${nf.format(metrics.trade_count ?? 0)}</dd>
-          </div>
-          <div>
-            <dt>Time invested</dt>
-            <dd title="${nf.format(metrics.days_invested ?? 0)} of ${nf.format(
-              returnIntervals
-            )} return intervals">${Number(metrics.pct_time_invested ?? 0).toFixed(1)}%</dd>
           </div>
         </dl>
         <p class="metric-foot">
@@ -1463,7 +1401,7 @@ function renderLegend() {
           aria-pressed="${hidden ? "false" : "true"}"
           title="${hidden ? "Show" : "Hide"} ${escapeHtml(
             series.name
-          )} · ${escapeHtml(strategyName(series.strategy))}"
+          )}"
         >
           <span class="legend-dot" style="--c:${seriesColor(series)}"></span>
           <span class="legend-name">${escapeHtml(series.name)}</span>
@@ -1489,51 +1427,37 @@ function toggleSeriesVisibility(id) {
   drawChart();
 }
 
-function renderTableStrategyControl(series) {
-  const basket = state.baskets.find((item) => item.id === series.id);
-  if (!basket) {
-    return `<span class="strategy-cell" title="${escapeHtml(
-      strategyName(series.strategy)
-    )}">${escapeHtml(strategyShortName(series.strategy))}</span>`;
-  }
-
-  const selected = strategyById(series.strategy || basket.strategy).id;
-  const options = strategyOptions()
-    .map(
-      (strategy) =>
-        `<option value="${escapeHtml(strategy.id)}"${
-          strategy.id === selected ? " selected" : ""
-        }>${escapeHtml(strategy.short_name || strategy.name)}</option>`
-    )
-    .join("");
+function renderMiniCumulativeChart(series, metrics, result, overlay = null) {
   return `
-    <select
-      class="strategy-select"
-      data-strategy-basket="${escapeHtml(basket.id)}"
-      aria-label="Strategy for ${escapeHtml(basket.name)}"
-      title="Change the strategy for ${escapeHtml(basket.name)}"
-    >${options}</select>`;
+    <div class="constituent-chart-panel" data-constituent-chart="${escapeHtml(
+      series.id
+    )}">
+      ${renderMiniChartContent(series, metrics, result, overlay)}
+    </div>`;
 }
 
-function renderMiniCumulativeChart(series, metrics, result) {
+function renderMiniChartContent(series, metrics, result, overlay = null) {
   const values = series.values || [];
   const dates = result?.dates || [];
   const valid = [];
   values.forEach((value, index) => {
     if (value != null && Number.isFinite(value)) valid.push(index);
   });
+  const overlayValues = overlay?.values || [];
+  const overlayValid = [];
+  overlayValues.forEach((value, index) => {
+    if (value != null && Number.isFinite(value)) overlayValid.push(index);
+  });
   const totalReturn = metrics.total_return_pct;
   const returnColor = returnTextColor(totalReturn);
   const returnLabel = totalReturn == null ? "—" : fmtPct(totalReturn);
   if (valid.length < 2 || dates.length < 2) {
     return `
-      <div class="constituent-chart-panel">
-        <div class="constituent-chart-title">
-          <span>Cumulative return</span>
-          <strong style="color:${returnColor}">${returnLabel}</strong>
-        </div>
-        <div class="constituent-chart-empty">Not enough data to draw this basket.</div>
-      </div>`;
+      <div class="constituent-chart-title">
+        <span>Cumulative return</span>
+        <strong style="color:${returnColor}">${returnLabel}</strong>
+      </div>
+      <div class="constituent-chart-empty">Not enough data to draw this basket.</div>`;
   }
 
   const color = seriesColor(series);
@@ -1546,6 +1470,9 @@ function renderMiniCumulativeChart(series, metrics, result) {
   const baselineValue =
     result.mode === "growth_10k" ? 10_000 : result.mode === "pct" ? 0 : 100;
   const numeric = valid.map((index) => values[index]);
+  if (overlayValid.length) {
+    numeric.push(...overlayValid.map((index) => overlayValues[index]));
+  }
   let min = Math.min(baselineValue, ...numeric);
   let max = Math.max(baselineValue, ...numeric);
   if (min === max) {
@@ -1577,38 +1504,208 @@ function renderMiniCumulativeChart(series, metrics, result) {
   });
   areaPath += ` L${xAt(lastIndex).toFixed(1)},${baselineY.toFixed(1)} Z`;
 
+  let overlayPath = "";
+  let overlayStarted = false;
+  overlayValues.forEach((value, index) => {
+    if (value == null || !Number.isFinite(value)) {
+      overlayStarted = false;
+      return;
+    }
+    overlayPath += `${
+      overlayStarted ? "L" : "M"
+    }${xAt(index).toFixed(1)},${yValue(value).toFixed(1)}`;
+    overlayStarted = true;
+  });
+  const overlayLabel = `
+    <div class="mini-chart-overlay-label${overlay ? "" : " is-hidden"}" aria-hidden="${
+      overlay ? "false" : "true"
+    }">
+      <span class="mini-chart-overlay-key" aria-hidden="true"></span>
+      <span>${
+        overlay
+          ? `${escapeHtml(overlay.ticker)}${
+              overlay.returnPct == null
+                ? ""
+                : ` ${fmtPct(overlay.returnPct)}`
+            }`
+          : ""
+      }</span>
+    </div>`;
+  const ariaLabel = `Cumulative return for ${series.name}${
+    overlay ? ` with ${overlay.ticker} overlay` : ""
+  }`;
+
   return `
-    <div class="constituent-chart-panel">
-      <div class="constituent-chart-title">
-        <span>Cumulative return</span>
-        <strong style="color:${returnColor}">${returnLabel}</strong>
+    <div class="constituent-chart-title">
+      <span>Cumulative return</span>
+      <strong style="color:${returnColor}">${returnLabel}</strong>
+    </div>
+    ${overlayLabel}
+    <svg class="constituent-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(
+      ariaLabel
+    )}">
+      <path d="${areaPath}" fill="${color}" fill-opacity="0.1" />
+      ${
+        paths.positive
+          ? `<path d="${paths.positive}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
+          : ""
+      }
+      ${
+        paths.negative
+          ? `<path d="${paths.negative}" fill="none" stroke="${negativeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
+          : ""
+      }
+      ${
+        overlayPath
+          ? `<path d="${overlayPath}" class="mini-chart-overlay-line" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />`
+          : ""
+      }
+      <line x1="${margin.left}" x2="${
+         margin.left + plotWidth
+       }" y1="${baselineY.toFixed(1)}" y2="${
+         baselineY.toFixed(1)
+       }" class="mini-chart-baseline" />
+      <text x="${margin.left}" y="${height - 6}" class="mini-chart-axis-text" text-anchor="start">${escapeHtml(
+        labelFor(dates[firstIndex])
+      )}</text>
+      <text x="${margin.left + plotWidth}" y="${
+        height - 6
+      }" class="mini-chart-axis-text" text-anchor="end">${escapeHtml(
+        labelFor(dates[lastIndex])
+      )}</text>
+    </svg>`;
+}
+
+function renderConstituentHeatmap(series) {
+  const monthly = Array.isArray(series.monthly_returns)
+    ? series.monthly_returns
+    : [];
+  const annual = Array.isArray(series.annual_returns)
+    ? series.annual_returns
+    : [];
+  if (monthly.length === 0 && annual.length === 0) {
+    return `
+      <div class="constituent-heatmap-panel">
+        <div class="constituent-heatmap-empty">No monthly returns in this range.</div>
+      </div>`;
+  }
+
+  const years = new Map();
+  monthly.forEach((entry) => {
+    if (!years.has(entry.year)) {
+      years.set(entry.year, { months: new Map(), annual: null });
+    }
+    years.get(entry.year).months.set(entry.month, entry);
+  });
+  annual.forEach((entry) => {
+    if (!years.has(entry.year)) {
+      years.set(entry.year, { months: new Map(), annual: null });
+    }
+    years.get(entry.year).annual = entry;
+  });
+
+  const rows = [...years.keys()]
+    .sort((a, b) => a - b)
+    .map((year) => {
+      const data = years.get(year);
+      let row = `<tr><td class="heatmap-year">${year}</td>`;
+      for (let month = 1; month <= 12; month += 1) {
+        const entry = data.months.get(month);
+        if (!entry) {
+          row += '<td class="heatmap-cell is-empty" aria-hidden="true"></td>';
+          continue;
+        }
+        const partial = Boolean(entry.partial);
+        const label = `${MONTH_NAMES[month - 1]} ${year}: ${fmtPct(
+          entry.return_pct,
+          2
+        )}, beginning ${fmtMoney(entry.start_value)}, ending ${fmtMoney(
+          entry.end_value
+        )}${partial ? ", partial period" : ""}`;
+        row += `
+          <td
+            class="heatmap-cell${partial ? " is-partial" : ""}"
+            style="background:${heatmapColor(
+              entry.return_pct,
+              HEATMAP_MONTH_SCALE_PCT
+            )}"
+            title="${escapeHtml(label)}"
+            aria-label="${escapeHtml(label)}"
+          >${fmtPct(entry.return_pct, 1)}${
+            partial
+              ? '<span class="heatmap-partial" aria-hidden="true">*</span>'
+              : ""
+          }</td>`;
+      }
+      if (data.annual) {
+        const entry = data.annual;
+        const partial = Boolean(entry.partial);
+        const label = `${year} annual: ${fmtPct(
+          entry.return_pct,
+          2
+        )}, beginning ${fmtMoney(entry.start_value)}, ending ${fmtMoney(
+          entry.end_value
+        )}${partial ? ", partial period" : ""}`;
+        row += `
+          <td
+            class="heatmap-cell heatmap-annual${partial ? " is-partial" : ""}"
+            style="background:${heatmapColor(
+              entry.return_pct,
+              HEATMAP_ANNUAL_SCALE_PCT
+            )}"
+            title="${escapeHtml(label)}"
+            aria-label="${escapeHtml(label)}"
+          >${fmtPct(entry.return_pct, 1)}${
+            partial
+              ? '<span class="heatmap-partial" aria-hidden="true">*</span>'
+              : ""
+          }</td>`;
+      } else {
+        row += '<td class="heatmap-cell is-empty" aria-hidden="true"></td>';
+      }
+      return `${row}</tr>`;
+    })
+    .join("");
+
+  return `
+    <div class="constituent-heatmap-panel">
+      <div class="constituent-heatmap-head">
+        <span class="constituent-heatmap-title">Monthly returns</span>
+        <div class="heatmap-scales constituent-heatmap-scales" aria-label="Heatmap color scales">
+          <div class="heatmap-scale">
+            <span class="heatmap-scale-label">Monthly</span>
+            <span>-5%</span>
+            <span class="heatmap-scale-bar" aria-hidden="true"></span>
+            <span>+5%</span>
+          </div>
+          <div class="heatmap-scale">
+            <span class="heatmap-scale-label">Annual</span>
+            <span>-20%</span>
+            <span class="heatmap-scale-bar" aria-hidden="true"></span>
+            <span>+20%</span>
+          </div>
+        </div>
       </div>
-      <svg class="constituent-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Cumulative return for ${escapeHtml(
-        series.name
-      )}">
-        <path d="${areaPath}" fill="${color}" fill-opacity="0.1" />
-        ${
-          paths.positive
-            ? `<path d="${paths.positive}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
-            : ""
-        }
-        ${
-          paths.negative
-            ? `<path d="${paths.negative}" fill="none" stroke="${negativeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
-            : ""
-        }
-        <line x1="${margin.left}" x2="${margin.left + plotWidth}" y1="${baselineY.toFixed(
-          1
-        )}" y2="${baselineY.toFixed(1)}" class="mini-chart-baseline" />
-        <text x="${margin.left}" y="${height - 6}" class="mini-chart-axis-text" text-anchor="start">${escapeHtml(
-          labelFor(dates[firstIndex])
-        )}</text>
-        <text x="${margin.left + plotWidth}" y="${
-          height - 6
-        }" class="mini-chart-axis-text" text-anchor="end">${escapeHtml(
-          labelFor(dates[lastIndex])
-        )}</text>
-      </svg>
+      <div class="constituent-heatmap-scroll">
+        <table class="heatmap-table constituent-heatmap-table">
+          <thead>
+            <tr>
+              <th class="heatmap-year-head" scope="col">Year</th>
+              ${MONTH_NAMES.map(
+                (month) => `<th scope="col">${month}</th>`
+              ).join("")}
+              <th scope="col">Annual</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <p class="constituent-heatmap-note">
+        Monthly returns compound the actual daily portfolio values; annual returns
+        use the same values. Both color scales are fixed across baskets. An
+        asterisk marks a partial month or year. Months without available data are
+        left blank.
+      </p>
     </div>`;
 }
 
@@ -1622,7 +1719,11 @@ function renderConstituentDetail(series, metrics, constituents, result) {
           ? `Return from ${formatDate(item.first_date)} to ${formatDate(item.last_date)}`
           : "Return over the available period";
       return `
-        <tr class="constituent-row${excluded ? " is-excluded" : ""}">
+        <tr
+          class="constituent-row${excluded ? " is-excluded" : ""}"
+          data-constituent-row
+          data-ticker="${escapeHtml(item.ticker)}"
+        >
           <td>
             <span class="constituent-main">
               <label class="toggle" title="${excluded ? "Include" : "Exclude"} ${escapeHtml(
@@ -1663,14 +1764,9 @@ function renderConstituentDetail(series, metrics, constituents, result) {
         </tr>`;
     })
     .join("");
-  const basketReturn = metrics.basket_total_return_pct;
-  const basketReturnNote =
-    basketReturn == null
-      ? ""
-      : ` Basket return before strategy: <strong>${fmtPct(basketReturn)}</strong>.`;
   return `
     <tr class="constituent-detail-row" data-detail-series="${escapeHtml(series.id)}">
-      <td colspan="11" class="constituent-detail-cell">
+      <td colspan="8" class="constituent-detail-cell">
         <div class="constituent-detail">
           <div class="constituent-list-panel">
             <div class="constituent-list-scroll" data-constituent-scroll="${escapeHtml(
@@ -1690,12 +1786,15 @@ function renderConstituentDetail(series, metrics, constituents, result) {
               </table>
             </div>
             <p class="constituent-note">
-              Individual adjusted-close returns over each holding's available period.${basketReturnNote}
-              The parent row includes the selected weights, rebalancing, entries/exits, and strategy.
+              Individual adjusted-close returns over each holding's available period.
+              The parent row includes the selected weights, rebalancing, and entries/exits.
               Toggle a holding to include or exclude it; the saved basket and comparison update immediately.
             </p>
           </div>
-          ${renderMiniCumulativeChart(series, metrics, result)}
+          <div class="constituent-chart-stack">
+            ${renderMiniCumulativeChart(series, metrics, result)}
+            ${renderConstituentHeatmap(series)}
+          </div>
         </div>
       </td>
     </tr>`;
@@ -1718,9 +1817,10 @@ function restoreConstituentScrollPositions(positions) {
 }
 
 function renderMetricsTable() {
+  state.constituentHover = null;
   const result = state.result;
   if (!result) {
-    dom.metricsBody.innerHTML = `<tr><td colspan="11" class="table-empty">${
+    dom.metricsBody.innerHTML = `<tr><td colspan="8" class="table-empty">${
       state.activeIds.size === 0
         ? "Select baskets to see their metrics."
         : "No metrics available for the current selection."
@@ -1744,7 +1844,7 @@ function renderMetricsTable() {
         if (b.return_pct !== a.return_pct) return b.return_pct - a.return_pct;
         return String(a.ticker).localeCompare(String(b.ticker));
       });
-    const expandable = constituents.length > 1;
+    const expandable = constituents.length > 0;
     const expanded = expandable && state.expandedSeriesIds.has(series.id);
     const notes = warnings.length
       ? `<span class="note-count" title="${escapeHtml(warnings.join(" | "))}">${
@@ -1775,14 +1875,13 @@ function renderMetricsTable() {
             <span>${escapeHtml(series.name)}</span>
           </span>
         </td>
-        <td>${renderTableStrategyControl(series)}</td>
         <td>${summary.included_count ?? 0} / ${summary.requested_count ?? 0}</td>
         <td class="num total-return-cell" style="color:${returnTextColor(
           metrics.total_return_pct
         )}">${fmtPct(metrics.total_return_pct)}</td>
         <td
           class="num growth-value"
-          title="Final value of $10,000 invested at the basket's effective start date"
+          title="Final value of $10,000 from the prior trading-day close"
         >${fmtMoney(metrics.final_growth_of_10000)}</td>
         <td class="num cagr-cell" style="color:${cagrTextColor(metrics.cagr_pct)}">${
           metrics.cagr_pct == null
@@ -1791,15 +1890,6 @@ function renderMetricsTable() {
         }</td>
         <td class="num neg">${fmtPct(metrics.max_drawdown_pct)}</td>
         <td class="num">${nf.format(metrics.trading_days ?? 0)}</td>
-        <td class="num" title="Includes the initial allocation">${nf.format(
-          metrics.trade_count ?? 0
-        )}</td>
-        <td class="num" title="${nf.format(metrics.days_invested ?? 0)} of ${nf.format(
-          metrics.return_intervals ??
-            Math.max(0, (metrics.trading_days ?? 0) - 1)
-        )} return intervals">${nf.format(metrics.days_invested ?? 0)} (${Number(
-          metrics.pct_time_invested ?? 0
-        ).toFixed(1)}%)</td>
         <td>${notes}</td>
       </tr>`);
     if (expanded) {
@@ -1816,13 +1906,13 @@ function renderMetricsTable() {
             <span>${escapeHtml(error.name)}</span>
           </span>
         </td>
-        <td colspan="10" class="table-error">${escapeHtml(error.message)}</td>
+        <td colspan="7" class="table-error">${escapeHtml(error.message)}</td>
       </tr>`);
   });
 
   dom.metricsBody.innerHTML = rows.length
     ? rows.join("")
-    : `<tr><td colspan="11" class="table-empty">No metrics available for this range.</td></tr>`;
+    : `<tr><td colspan="8" class="table-empty">No metrics available for this range.</td></tr>`;
 }
 
 function toggleMetricsRow(seriesId) {
@@ -1845,6 +1935,102 @@ function onMetricsTableClick(event) {
   const row = event.target.closest("tr[data-series-id]");
   if (!row || !row.classList.contains("is-expandable")) return;
   toggleMetricsRow(row.dataset.seriesId);
+}
+
+function displayValueFromRatio(ratio, mode) {
+  if (mode === "growth_10k") return ratio * 10_000;
+  if (mode === "pct") return (ratio - 1) * 100;
+  return ratio * 100;
+}
+
+function alignConstituentOverlay(result, payload) {
+  const byDate = new Map();
+  (payload.dates || []).forEach((day, index) => {
+    byDate.set(day, payload.index_values?.[index]);
+  });
+  return result.dates.map((day) => {
+    const ratio = byDate.get(day);
+    if (ratio == null || !Number.isFinite(ratio)) return null;
+    return displayValueFromRatio(ratio, result.mode);
+  });
+}
+
+function showConstituentOverlay(series, result, panel, ticker, payload) {
+  const values = alignConstituentOverlay(result, payload);
+  panel.innerHTML = renderMiniChartContent(series, series.metrics || {}, result, {
+    ticker,
+    values,
+    returnPct: payload.return_pct,
+  });
+}
+
+function clearConstituentOverlay() {
+  const hover = state.constituentHover;
+  if (!hover) return;
+  state.constituentHover = null;
+  if (!hover.panel?.isConnected) return;
+  const series = state.result?.series?.find((item) => item.id === hover.seriesId);
+  if (!series) return;
+  hover.panel.innerHTML = renderMiniChartContent(
+    series,
+    series.metrics || {},
+    state.result
+  );
+}
+
+function onConstituentHover(event) {
+  const row = event.target.closest?.("tr.constituent-row");
+  if (!row) return;
+  if (row.contains(event.relatedTarget)) return;
+  if (state.constituentHover?.row === row) return;
+  const detailRow = row.closest(".constituent-detail-row");
+  const panel = detailRow?.querySelector(".constituent-chart-panel");
+  const seriesId = detailRow?.dataset.detailSeries;
+  const series = state.result?.series?.find((item) => item.id === seriesId);
+  if (!series || !panel) return;
+  const ticker = row.dataset.ticker;
+  const constituent = (series.constituents || []).find(
+    (item) => item.ticker === ticker
+  );
+  if (!constituent || constituent.return_pct == null) return;
+
+  const result = state.result;
+  const start = result.range?.window_start || result.range?.effective_start;
+  const end = result.range?.window_end || result.range?.effective_end;
+  if (!start || !end) return;
+  const token = ++state.constituentHoverSeq;
+  state.constituentHover = { row, panel, seriesId, ticker, token };
+  const cacheKey = `${ticker}|${start}|${end}|${result.mode}`;
+  const cached = state.constituentSeriesCache.get(cacheKey);
+  if (cached) {
+    showConstituentOverlay(series, result, panel, ticker, cached);
+    return;
+  }
+
+  api(
+    `/api/constituent-series?ticker=${encodeURIComponent(
+      ticker
+    )}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+  )
+    .then((payload) => {
+      state.constituentSeriesCache.set(cacheKey, payload);
+      if (state.constituentHover?.token !== token) return;
+      if (!panel.isConnected) return;
+      showConstituentOverlay(series, result, panel, ticker, payload);
+    })
+    .catch(() => {
+      if (state.constituentHover?.token === token) {
+        state.constituentHover = null;
+      }
+    });
+}
+
+function onConstituentLeave(event) {
+  const row = event.target.closest?.("tr.constituent-row");
+  if (!row) return;
+  if (event.relatedTarget && row.contains(event.relatedTarget)) return;
+  if (state.constituentHover?.row !== row) return;
+  clearConstituentOverlay();
 }
 
 async function onMetricsConstituentToggle(event) {
@@ -1889,7 +2075,6 @@ async function onMetricsConstituentToggle(event) {
         name: basket.name,
         weighting: basket.weighting,
         rebalance: basket.rebalance,
-        strategy: basket.strategy,
         color: basket.color,
         tickers: basket.tickers.map((item) => ({
           ticker: item.ticker,
@@ -1921,41 +2106,6 @@ async function onMetricsConstituentToggle(event) {
   }
 }
 
-async function onMetricsStrategyChange(event) {
-  const select = event.target.closest("select[data-strategy-basket]");
-  if (!select) return;
-  const basketId = select.dataset.strategyBasket;
-  const basket = state.baskets.find((item) => item.id === basketId);
-  if (!basket) return;
-
-  const previous = basket.strategy || DEFAULT_STRATEGY;
-  const next = select.value;
-  if (next === previous) return;
-
-  select.disabled = true;
-  try {
-    const saved = await api(
-      `/api/baskets/${encodeURIComponent(basketId)}/strategy`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({ strategy: next }),
-      }
-    );
-    const index = state.baskets.findIndex((item) => item.id === saved.id);
-    if (index >= 0) state.baskets[index] = saved;
-    renderBasketList();
-    toast(
-      `Strategy for “${saved.name}” set to ${strategyShortName(saved.strategy)}.`
-    );
-    await refresh();
-  } catch (error) {
-    select.value = previous;
-    toast(error.message, true);
-  } finally {
-    if (select.isConnected) select.disabled = false;
-  }
-}
-
 function updateChartSubtitle() {
   if (state.uiError) {
     dom.chartSubtitle.textContent = "Fix the date range to compare.";
@@ -1980,33 +2130,6 @@ function updateChartSubtitle() {
   )} · ${count} series · ${nf.format(range.trading_days || 0)} trading days · ${
     state.result.mode_label
   } · value (upper) / drawdown (lower)`;
-}
-
-function updateHeatmapSubtitle() {
-  if (state.uiError) {
-    dom.heatmapSubtitle.textContent = "Fix the date range to compare.";
-    return;
-  }
-  if (!state.result) {
-    if (state.loading) {
-      dom.heatmapSubtitle.textContent = "Calculating…";
-    } else if (state.activeIds.size === 0) {
-      dom.heatmapSubtitle.textContent = "Select one or more baskets to begin.";
-    } else {
-      dom.heatmapSubtitle.textContent = "Choose a date range and update the comparison.";
-    }
-    return;
-  }
-  const series =
-    (state.result.series || []).find((item) => item.id === state.heatmapSeriesId) ||
-    (state.result.series || [])[0];
-  if (!series) {
-    dom.heatmapSubtitle.textContent = "No chartable baskets";
-    return;
-  }
-  dom.heatmapSubtitle.textContent = `${series.name} · ${strategyShortName(
-    series.strategy
-  )} · monthly and annual returns from actual portfolio values`;
 }
 
 function updateDetailRange() {
@@ -2721,24 +2844,10 @@ function showHover(index) {
       const value = series.values[index];
       if (value == null || !Number.isFinite(value)) return "";
       const ret = displayReturn(value, geometry.mode);
-      const exposure = series.positions?.[index] ?? series.exposures?.[index];
-      const exposureLabel =
-        exposure == null
-          ? ""
-          : exposure >= 0.999
-            ? "Invested"
-            : exposure <= 0.001
-              ? "Cash"
-              : `${(exposure * 100).toFixed(0)}% invested`;
       const returnLine =
         ret != null && geometry.mode !== "pct"
           ? `<div class="tt-return">${fmtPct(ret)}</div>`
           : "";
-      const positionLine = exposureLabel
-        ? `<div class="tt-position ${
-            exposure >= 0.999 ? "is-invested" : exposure <= 0.001 ? "is-cash" : ""
-          }">${exposureLabel}</div>`
-        : "";
       const drawdown = series.drawdowns?.[index];
       const peak = series.drawdown_peaks?.[index];
       const drawdownLine =
@@ -2752,14 +2861,10 @@ function showHover(index) {
           <span class="series-dot" style="--c:${seriesColor(series)}"></span>
           <span class="tt-name">
             <span class="tt-name-text">${escapeHtml(series.name)}</span>
-            <span class="tt-strategy">${escapeHtml(
-              strategyShortName(series.strategy)
-            )}</span>
           </span>
           <div class="tt-value">
             <div class="tt-amount">${fmtDisplayValue(value, geometry.mode)}</div>
             ${returnLine}
-            ${positionLine}
             ${drawdownLine}
           </div>
         </div>`;
@@ -2857,196 +2962,6 @@ function heatmapColor(pct, scaleMax) {
     : `rgba(251, 113, 133, ${alpha})`;
 }
 
-function renderHeatmap() {
-  hideHeatmapTooltip();
-  const result = state.result;
-  const seriesList = result?.series || [];
-  if (!result || seriesList.length === 0) {
-    dom.heatmapSelect.innerHTML = "";
-    dom.heatmapSelect.disabled = true;
-    dom.heatmapTable.hidden = true;
-    dom.heatmapHead.innerHTML = "";
-    dom.heatmapBody.innerHTML = "";
-    dom.heatmapEmpty.hidden = false;
-    dom.heatmapEmpty.innerHTML = result
-      ? "<strong>No chartable baskets</strong><span>Review the calculation notes under Summary metrics.</span>"
-      : state.loading
-        ? "<strong>Calculating…</strong><span>Loading portfolio values.</span>"
-        : "<strong>No monthly returns yet</strong><span>Choose baskets and a date range, then update the comparison.</span>";
-    state.heatmapCells = new Map();
-    updateHeatmapSubtitle();
-    return;
-  }
-
-  if (!seriesList.some((series) => series.id === state.heatmapSeriesId)) {
-    state.heatmapSeriesId = seriesList[0].id;
-  }
-  dom.heatmapSelect.innerHTML = seriesList
-    .map(
-      (series) =>
-        `<option value="${escapeHtml(series.id)}">${escapeHtml(
-          series.name
-        )} · ${escapeHtml(strategyShortName(series.strategy))}</option>`
-    )
-    .join("");
-  dom.heatmapSelect.value = state.heatmapSeriesId;
-  dom.heatmapSelect.disabled = false;
-
-  const series =
-    seriesList.find((item) => item.id === state.heatmapSeriesId) || seriesList[0];
-  const monthly = Array.isArray(series.monthly_returns)
-    ? series.monthly_returns
-    : [];
-  const annual = Array.isArray(series.annual_returns) ? series.annual_returns : [];
-  if (monthly.length === 0 && annual.length === 0) {
-    dom.heatmapTable.hidden = true;
-    dom.heatmapEmpty.hidden = false;
-    dom.heatmapEmpty.innerHTML =
-      "<strong>No monthly returns</strong><span>This basket has no monthly return history in the selected range.</span>";
-    state.heatmapCells = new Map();
-    updateHeatmapSubtitle();
-    return;
-  }
-
-  const years = new Map();
-  monthly.forEach((entry) => {
-    if (!years.has(entry.year)) {
-      years.set(entry.year, { months: new Map(), annual: null });
-    }
-    years.get(entry.year).months.set(entry.month, entry);
-  });
-  annual.forEach((entry) => {
-    if (!years.has(entry.year)) {
-      years.set(entry.year, { months: new Map(), annual: null });
-    }
-    years.get(entry.year).annual = entry;
-  });
-  const sortedYears = [...years.keys()].sort((a, b) => a - b);
-  const cells = new Map();
-  const rows = [];
-
-  dom.heatmapHead.innerHTML = `
-    <tr>
-      <th class="heatmap-year-head" scope="col">Year</th>
-      ${MONTH_NAMES.map((month) => `<th scope="col">${month}</th>`).join("")}
-      <th scope="col">Annual</th>
-    </tr>`;
-
-  sortedYears.forEach((year) => {
-    const data = years.get(year);
-    let row = `<tr><td class="heatmap-year">${year}</td>`;
-    for (let month = 1; month <= 12; month += 1) {
-      const entry = data.months.get(month);
-      if (!entry) {
-        row += '<td class="heatmap-cell is-empty" aria-hidden="true"></td>';
-        continue;
-      }
-      const key = `${year}-${month}`;
-      cells.set(key, { entry, annual: false, series });
-      const partial = Boolean(entry.partial);
-      const label = `${MONTH_NAMES[month - 1]} ${year}: ${fmtPct(
-        entry.return_pct,
-        2
-      )}, beginning ${fmtMoney(entry.start_value)}, ending ${fmtMoney(
-        entry.end_value
-      )}${partial ? ", partial period" : ""}`;
-      row += `
-        <td
-          class="heatmap-cell${partial ? " is-partial" : ""}"
-          style="background:${heatmapColor(entry.return_pct, HEATMAP_MONTH_SCALE_PCT)}"
-          data-heatmap-key="${key}"
-          aria-label="${escapeHtml(label)}"
-        >${fmtPct(entry.return_pct, 1)}${
-          partial ? '<span class="heatmap-partial" aria-hidden="true">*</span>' : ""
-        }</td>`;
-    }
-
-    if (data.annual) {
-      const entry = data.annual;
-      const key = `${year}-annual`;
-      cells.set(key, { entry, annual: true, series });
-      const partial = Boolean(entry.partial);
-      const label = `${year} annual: ${fmtPct(entry.return_pct, 2)}, beginning ${fmtMoney(
-        entry.start_value
-      )}, ending ${fmtMoney(entry.end_value)}${partial ? ", partial period" : ""}`;
-      row += `
-        <td
-          class="heatmap-cell heatmap-annual${partial ? " is-partial" : ""}"
-          style="background:${heatmapColor(entry.return_pct, HEATMAP_ANNUAL_SCALE_PCT)}"
-          data-heatmap-key="${key}"
-          aria-label="${escapeHtml(label)}"
-        >${fmtPct(entry.return_pct, 1)}${
-          partial ? '<span class="heatmap-partial" aria-hidden="true">*</span>' : ""
-        }</td>`;
-    } else {
-      row += '<td class="heatmap-cell is-empty" aria-hidden="true"></td>';
-    }
-    row += "</tr>";
-    rows.push(row);
-  });
-
-  dom.heatmapBody.innerHTML = rows.join("");
-  dom.heatmapTable.hidden = false;
-  dom.heatmapEmpty.hidden = true;
-  state.heatmapCells = cells;
-  updateHeatmapSubtitle();
-}
-
-function onHeatmapSeriesChange() {
-  state.heatmapSeriesId = dom.heatmapSelect.value;
-  renderHeatmap();
-}
-
-function onHeatmapPointerMove(event) {
-  const cell = event.target.closest("td[data-heatmap-key]");
-  if (!cell) {
-    hideHeatmapTooltip();
-    return;
-  }
-  const data = state.heatmapCells.get(cell.dataset.heatmapKey);
-  if (!data) {
-    hideHeatmapTooltip();
-    return;
-  }
-  const { entry, annual, series } = data;
-  const period = annual
-    ? `${entry.year}`
-    : `${MONTH_NAMES[entry.month - 1]} ${entry.year}`;
-  const returnLabel = annual ? "Annual return" : "Monthly return";
-  dom.heatmapTooltip.innerHTML = `
-    <div class="tt-date">${period}</div>
-    <div class="tt-sub">${escapeHtml(series.name)} · ${escapeHtml(
-      strategyShortName(series.strategy)
-    )}</div>
-    <div class="heatmap-tt-grid">
-      <span>${returnLabel}</span><strong>${fmtPct(entry.return_pct, 2)}</strong>
-      <span>Beginning value</span><strong>${fmtMoney(entry.start_value)}</strong>
-      <span>Ending value</span><strong>${fmtMoney(entry.end_value)}</strong>
-      <span>Partial period</span><strong>${entry.partial ? "Yes" : "No"}</strong>
-    </div>`;
-  dom.heatmapTooltip.hidden = false;
-
-  const wrapRect = dom.heatmapWrap.getBoundingClientRect();
-  const cellRect = cell.getBoundingClientRect();
-  const tooltipWidth = dom.heatmapTooltip.offsetWidth;
-  let left = cellRect.right - wrapRect.left + 8;
-  if (left + tooltipWidth > wrapRect.width - 8) {
-    left = cellRect.left - wrapRect.left - tooltipWidth - 8;
-  }
-  left = Math.max(8, Math.min(left, Math.max(8, wrapRect.width - tooltipWidth - 8)));
-  let top = cellRect.top - wrapRect.top;
-  top = Math.max(
-    8,
-    Math.min(top, Math.max(8, wrapRect.height - dom.heatmapTooltip.offsetHeight - 8))
-  );
-  dom.heatmapTooltip.style.left = `${left}px`;
-  dom.heatmapTooltip.style.top = `${top}px`;
-}
-
-function hideHeatmapTooltip() {
-  dom.heatmapTooltip.hidden = true;
-}
-
 /* ------------------------------------------------------------------ */
 /* CSV                                                                 */
 /* ------------------------------------------------------------------ */
@@ -3066,7 +2981,7 @@ function downloadCsv() {
     "Date",
     ...result.series.map(
       (series) =>
-        `${series.name} - ${strategyShortName(series.strategy)} (${result.mode_label})`
+        `${series.name} (${result.mode_label})`
     ),
   ];
   const lines = [header.map(csvEscape).join(",")];
@@ -3115,28 +3030,6 @@ function nextColor() {
   return PALETTE.find((color) => !used.has(color)) || PALETTE[state.baskets.length % PALETTE.length];
 }
 
-function renderStrategyOptions() {
-  if (!state.editor) return;
-  const selected = strategyById(state.editor.strategy).id;
-  dom.editorStrategy.innerHTML = strategyOptions()
-    .map(
-      (strategy) =>
-        `<option value="${escapeHtml(strategy.id)}">${escapeHtml(
-          strategy.name
-        )}</option>`
-    )
-    .join("");
-  dom.editorStrategy.value = selected;
-  state.editor.strategy = selected;
-  updateStrategyHint();
-}
-
-function updateStrategyHint() {
-  if (!state.editor) return;
-  const strategy = strategyById(state.editor.strategy);
-  dom.editorStrategyHint.textContent = strategy.description || "";
-}
-
 function openEditor(basketId) {
   if (!state.meta) {
     toast("The dataset is not available yet.", true);
@@ -3148,7 +3041,6 @@ function openEditor(basketId) {
     name: basket?.name || "",
     weighting: basket?.weighting || "equal",
     rebalance: basket?.rebalance || "quarterly",
-    strategy: basket?.strategy || DEFAULT_STRATEGY,
     color: basket ? colorOf(basket) : nextColor(),
     tickers: basket ? basket.tickers.map(normalizeEditorTicker) : [],
     search: "",
@@ -3160,7 +3052,6 @@ function openEditor(basketId) {
   dom.editorName.value = state.editor.name;
   dom.editorName.placeholder = "e.g. Quality compounders";
   dom.editorRebalance.value = state.editor.rebalance;
-  renderStrategyOptions();
   dom.search.value = "";
   dom.sector.value = "";
   $$('input[name="weighting"]').forEach((input) => {
@@ -3545,7 +3436,6 @@ async function saveEditor(event) {
     name,
     weighting: state.editor.weighting,
     rebalance: state.editor.rebalance || "quarterly",
-    strategy: state.editor.strategy || DEFAULT_STRATEGY,
     color: state.editor.color,
     tickers: state.editor.tickers.map((ticker) => ({
       ticker: ticker.ticker,
@@ -3570,12 +3460,15 @@ async function saveEditor(event) {
     if (existingIndex >= 0) state.baskets[existingIndex] = saved;
     else state.baskets.push(saved);
 
+    let selectionChanged = false;
     if (existingIndex < 0 && state.activeIds.size < MAX_COMPARE) {
       state.activeIds.add(saved.id);
+      selectionChanged = true;
     }
 
     closeEditor();
     renderBasketList();
+    if (selectionChanged) persistSelection();
     toast(existingIndex >= 0 ? `Saved “${saved.name}”.` : `Created “${saved.name}”.`);
     await refresh();
   } catch (error) {
@@ -3594,10 +3487,11 @@ async function deleteEditorBasket() {
     setEditorSaving(true);
     await api(`/api/baskets/${encodeURIComponent(basketId)}`, { method: "DELETE" });
     state.baskets = state.baskets.filter((basket) => basket.id !== basketId);
-    state.activeIds.delete(basketId);
+    const selectionChanged = state.activeIds.delete(basketId);
     state.hiddenIds.delete(basketId);
     closeEditor();
     renderBasketList();
+    if (selectionChanged) persistSelection();
     toast(`Deleted “${name}”.`);
     await refresh();
   } catch (error) {

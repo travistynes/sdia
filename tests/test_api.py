@@ -100,10 +100,7 @@ def test_meta_endpoint(client):
     assert tickers["AAA"]["sector"] == "Information Technology"
     assert tickers["NODATA"]["partial"] is True
     assert body["modes"][0]["id"] == "pct"
-    assert {item["id"] for item in body["strategies"]} == {
-        "buy_and_hold",
-        "daily_momentum",
-    }
+    assert {item["id"] for item in body["strategies"]} == {"buy_and_hold"}
     assert body["default_strategy"] == "buy_and_hold"
     assert "not official benchmark indices" in body["disclaimer"]
 
@@ -121,7 +118,9 @@ def test_health_endpoint(client):
 # Basket CRUD
 # ----------------------------------------------------------------------
 def test_basket_crud_flow(client):
-    assert client.get("/api/baskets").json()["count"] == 0
+    initial = client.get("/api/baskets").json()
+    assert initial["count"] == 0
+    assert initial["selected_basket_ids"] == []
 
     created = client.post(
         "/api/baskets",
@@ -147,26 +146,52 @@ def test_basket_crud_flow(client):
             [ticker("AAA", 2.0), ticker("CCC", 1.0, excluded=True)],
             weighting="custom",
             rebalance="monthly",
-            strategy="daily_momentum",
         ),
     )
     assert updated.status_code == 200
     assert updated.json()["name"] == "Core renamed"
     assert updated.json()["weighting"] == "custom"
     assert updated.json()["rebalance"] == "monthly"
-    assert updated.json()["strategy"] == "daily_momentum"
+    assert updated.json()["strategy"] == "buy_and_hold"
     assert updated.json()["tickers"][1]["excluded"] is True
 
     duplicated = client.post(f"/api/baskets/{basket['id']}/duplicate")
     assert duplicated.status_code == 201
     assert duplicated.json()["name"] == "Core renamed (copy)"
     assert duplicated.json()["rebalance"] == "monthly"
-    assert duplicated.json()["strategy"] == "daily_momentum"
+    assert duplicated.json()["strategy"] == "buy_and_hold"
     assert duplicated.json()["id"] != basket["id"]
 
     assert client.delete(f"/api/baskets/{basket['id']}").status_code == 204
     assert client.delete(f"/api/baskets/{basket['id']}").status_code == 404
     assert client.get("/api/baskets").json()["count"] == 1
+
+
+def test_basket_selection_persists_including_empty(client):
+    first = client.post(
+        "/api/baskets", json=payload("First", [ticker("AAA")])
+    ).json()
+    second = client.post(
+        "/api/baskets", json=payload("Second", [ticker("BBB")])
+    ).json()
+
+    assert client.get("/api/baskets").json()["selected_basket_ids"] == []
+
+    selected = client.put(
+        "/api/basket-selection",
+        json={"basket_ids": [second["id"], first["id"], "missing"]},
+    )
+    assert selected.status_code == 200
+    assert selected.json()["selected_basket_ids"] == [second["id"], first["id"]]
+    assert client.get("/api/baskets").json()["selected_basket_ids"] == [
+        second["id"],
+        first["id"],
+    ]
+
+    cleared = client.put("/api/basket-selection", json={"basket_ids": []})
+    assert cleared.status_code == 200
+    assert cleared.json()["selected_basket_ids"] == []
+    assert client.get("/api/baskets").json()["selected_basket_ids"] == []
 
 
 def test_create_basket_rejects_unknown_ticker(client):
@@ -185,23 +210,23 @@ def test_patch_basket_strategy_only_updates_strategy(client):
 
     patched = client.patch(
         f"/api/baskets/{basket['id']}/strategy",
-        json={"strategy": "daily_momentum"},
+        json={"strategy": "buy_and_hold"},
     )
     assert patched.status_code == 200
     updated = patched.json()
     assert updated["id"] == basket["id"]
     assert updated["name"] == "Strategy target"
-    assert updated["strategy"] == "daily_momentum"
+    assert updated["strategy"] == "buy_and_hold"
     assert updated["weighting"] == basket["weighting"]
     assert updated["rebalance"] == basket["rebalance"]
     assert updated["tickers"] == basket["tickers"]
 
     listed = client.get("/api/baskets").json()["baskets"]
     persisted = next(item for item in listed if item["id"] == basket["id"])
-    assert persisted["strategy"] == "daily_momentum"
+    assert persisted["strategy"] == "buy_and_hold"
 
     duplicated = client.post(f"/api/baskets/{basket['id']}/duplicate")
-    assert duplicated.json()["strategy"] == "daily_momentum"
+    assert duplicated.json()["strategy"] == "buy_and_hold"
 
 
 def test_patch_basket_strategy_rejects_invalid_strategy_and_missing_basket(client):
@@ -217,7 +242,7 @@ def test_patch_basket_strategy_rejects_invalid_strategy_and_missing_basket(clien
 
     missing = client.patch(
         "/api/baskets/does-not-exist/strategy",
-        json={"strategy": "daily_momentum"},
+        json={"strategy": "buy_and_hold"},
     )
     assert missing.status_code == 404
 
@@ -409,76 +434,6 @@ def test_compare_late_lister_enters_without_resetting_index(client):
     assert any("added on 2020-01-07" in warning for warning in late["warnings"])
 
 
-def test_compare_daily_momentum_uses_next_day_exposure(client):
-    response = client.post(
-        "/api/compare",
-        json=compare_body(
-            [
-                payload(
-                    "CCC momentum",
-                    [ticker("CCC")],
-                    rebalance="none",
-                    strategy="daily_momentum",
-                )
-            ],
-            mode="growth_10k",
-        ),
-    )
-    assert response.status_code == 200
-    series = response.json()["series"][0]
-
-    assert series["strategy"] == "daily_momentum"
-    assert series["strategy_name"] == "Daily Momentum (Long/Cash)"
-    assert series["values"] == pytest.approx(
-        [10_000.0, 9_000.0, 9_000.0, 9_818.181818, 8_181.818182, 8_181.818182]
-    )
-    # The -10% day is earned, then cash avoids the following +22% day. The
-    # portfolio re-enters at that close and earns the next +9% day.
-    assert series["exposures"] == pytest.approx([1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
-    # Position held during each day. The sell on the -10% day happens at that
-    # close, so the day itself was still invested.
-    assert series["positions"] == pytest.approx([1.0, 1.0, 0.0, 1.0, 1.0, 0.0])
-    assert series["portfolio_values"][0] == pytest.approx(10_000.0)
-    assert series["portfolio_values"][1] == pytest.approx(9_000.0)
-    assert series["cash_values"][1] == pytest.approx(9_000.0)
-    assert series["cash_values"][2] == pytest.approx(0.0)
-    assert series["invested_values"][1] == pytest.approx(0.0)
-    assert series["invested_values"][2] == pytest.approx(9_000.0)
-    assert series["invested_values"][3] == pytest.approx(9_818.181818)
-    assert series["daily_returns"][1] == pytest.approx(-0.1)
-    assert min(series["drawdowns"]) * 100.0 == pytest.approx(
-        series["metrics"]["max_drawdown_pct"], abs=1e-4
-    )
-    assert series["drawdown_peaks"][0] == pytest.approx(10_000.0)
-    assert len(series["monthly_returns"]) == 1
-    month = series["monthly_returns"][0]
-    assert month["year"] == 2020
-    assert month["month"] == 1
-    assert month["return_pct"] == pytest.approx(-18.181818, abs=1e-5)
-    assert month["start_value"] == pytest.approx(10_000.0)
-    assert month["end_value"] == pytest.approx(8_181.82)
-    assert month["partial"] is True
-    assert month["start_date"] == D0
-    assert month["end_date"] == D5
-    assert series["annual_returns"][0]["year"] == 2020
-    assert series["annual_returns"][0]["partial"] is True
-    assert series["metrics"]["trade_count"] == 5
-    assert series["metrics"]["strategy_trade_count"] == 4
-    assert series["metrics"]["days_invested"] == 3
-    assert series["metrics"]["pct_time_invested"] == pytest.approx(60.0)
-    assert [trade["action"] for trade in series["trades"]] == [
-        "buy",
-        "sell",
-        "buy",
-        "sell",
-        "buy",
-    ]
-    assert any(
-        "applied from the next trading day" in warning
-        for warning in series["warnings"]
-    )
-
-
 def test_compare_buy_and_hold_default_matches_basket_series(client):
     response = client.post(
         "/api/compare",
@@ -492,36 +447,6 @@ def test_compare_buy_and_hold_default_matches_basket_series(client):
     assert series["metrics"]["total_return_pct"] == pytest.approx(
         series["metrics"]["basket_total_return_pct"]
     )
-
-
-def test_compare_same_basket_with_two_strategies_gets_unique_series_ids(client):
-    buy_hold = payload("CCC", [ticker("CCC")], strategy="buy_and_hold")
-    momentum = payload("CCC", [ticker("CCC")], strategy="daily_momentum")
-    buy_hold["id"] = "same-basket"
-    momentum["id"] = "same-basket"
-
-    response = client.post(
-        "/api/compare",
-        json=compare_body([buy_hold, momentum], mode="growth_10k"),
-    )
-    assert response.status_code == 200
-    series = response.json()["series"]
-
-    assert len(series) == 2
-    assert {item["strategy"] for item in series} == {
-        "buy_and_hold",
-        "daily_momentum",
-    }
-    assert series[0]["id"] != series[1]["id"]
-    assert series[0]["values"][-1] != series[1]["values"][-1]
-    assert abs(
-        series[0]["monthly_returns"][0]["return_pct"]
-        - series[1]["monthly_returns"][0]["return_pct"]
-    ) > 1e-6
-    for item in series:
-        assert min(item["drawdowns"]) * 100.0 == pytest.approx(
-            item["metrics"]["max_drawdown_pct"], abs=1e-4
-        )
 
 
 def test_compare_constituent_exit_reallocates_to_remaining(client):
@@ -564,6 +489,36 @@ def test_compare_growth_mode(client):
     assert body["mode_label"] == "Growth of $10,000"
     assert body["series"][0]["values"][0] == pytest.approx(10_000.0)
     assert body["series"][0]["values"][-1] == pytest.approx(16_105.1)
+
+
+def test_constituent_series_endpoint_uses_prior_close(client):
+    response = client.get(
+        "/api/constituent-series",
+        params={"ticker": "AAA", "start": D1, "end": D5},
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["ticker"] == "AAA"
+    assert body["dates"][0] == D1
+    assert body["index_values"][0] == pytest.approx(
+        110.0 / 100.0, abs=1e-6
+    )
+    assert body["index_values"][-1] == pytest.approx(
+        161.051 / 100.0, abs=1e-6
+    )
+    assert body["return_pct"] == pytest.approx(
+        (161.051 / 100.0 - 1.0) * 100.0, abs=1e-5
+    )
+
+
+def test_constituent_series_endpoint_rejects_unknown_ticker(client):
+    response = client.get(
+        "/api/constituent-series",
+        params={"ticker": "NOPE", "start": D0, "end": D5},
+    )
+    assert response.status_code == 422
+    assert "usable adjusted-close prices" in response.json()["detail"]
 
 
 def test_compare_start_date_includes_prior_trading_close(client):
