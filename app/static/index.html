@@ -9,7 +9,7 @@
     />
     <title>Basket Lab · Custom index comparisons</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261214f" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261214g" />
   </head>
   <body>
     <header class="app-header">
@@ -172,8 +172,10 @@
               available and leave if their price history ends before the period ends;
               additions, exits, and periodic rebalances adjust holdings without changing
               the index level. Strategy signals use completed basket returns and are
-              applied from the next trading day. These are not official benchmark
-              indices. Missing prices are carried forward after entry.
+              applied from the next trading day. Cumulative segments below the
+              $10,000 starting value use a lighter shade; the dashed line marks that
+              break-even level. These are not official benchmark indices. Missing
+              prices are carried forward after entry.
             </p>
           </section>
 
@@ -414,6 +416,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=20261214f"></script>
+    <script src="/static/app.js?v=20261214g"></script>
   </body>
 </html>

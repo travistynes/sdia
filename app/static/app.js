@@ -1662,6 +1662,77 @@ function niceScale(min, max, count = 5) {
   return { min: niceMin, max: niceMax, step, ticks };
 }
 
+function mixHexColors(colorA, colorB, amount) {
+  const parse = (hex) => {
+    const value = parseInt(String(hex || "").replace("#", ""), 16);
+    if (!Number.isFinite(value)) return [255, 255, 255];
+    return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+  };
+  const a = parse(colorA);
+  const b = parse(colorB);
+  const mixed = a.map((channel, index) =>
+    Math.round(channel + (b[index] - channel) * amount)
+  );
+  return `#${mixed
+    .map((channel) => channel.toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+function splitCumulativePaths(values, xAt, yValue, baseline) {
+  const paths = { positive: "", negative: "" };
+  const last = { positive: null, negative: null };
+  let previous = null;
+  const append = (side, start, end) => {
+    if (
+      Math.abs(end.x - start.x) < 1e-6 &&
+      Math.abs(end.y - start.y) < 1e-6
+    ) {
+      return;
+    }
+    const key = side ? "positive" : "negative";
+    const lastPoint = last[key];
+    const continues =
+      lastPoint &&
+      Math.abs(lastPoint.x - start.x) < 1e-3 &&
+      Math.abs(lastPoint.y - start.y) < 1e-3;
+    paths[key] += continues
+      ? ` L${end.x.toFixed(2)},${end.y.toFixed(2)}`
+      : ` M${start.x.toFixed(2)},${start.y.toFixed(2)} L${end.x.toFixed(
+          2
+        )},${end.y.toFixed(2)}`;
+    last[key] = end;
+  };
+
+  (values || []).forEach((value, index) => {
+    if (value == null || !Number.isFinite(value)) {
+      previous = null;
+      return;
+    }
+    const point = { x: xAt(index), y: yValue(value), value };
+    if (!previous) {
+      previous = point;
+      return;
+    }
+    const previousSide = previous.value >= baseline;
+    const side = value >= baseline;
+    if (previousSide === side) {
+      append(side, previous, point);
+    } else {
+      const denominator = value - previous.value;
+      const t = denominator === 0 ? 0 : (baseline - previous.value) / denominator;
+      const crossing = {
+        x: previous.x + t * (point.x - previous.x),
+        y: yValue(baseline),
+        value: baseline,
+      };
+      append(previousSide, previous, crossing);
+      append(side, crossing, point);
+    }
+    previous = point;
+  });
+  return paths;
+}
+
 function drawChart() {
   hideHover();
   dom.chart.innerHTML = "";
@@ -1728,6 +1799,8 @@ function drawChart() {
   const yValue = (value) =>
     plotTop +
     ((upperScale.max - value) / (upperScale.max - upperScale.min)) * upperHeight;
+  const baselineValue =
+    result.mode === "growth_10k" ? 10_000 : result.mode === "pct" ? 0 : 100;
 
   let minDrawdown = 0;
   visibleSeries.forEach((series) => {
@@ -1857,28 +1930,50 @@ function drawChart() {
 
   dom.chart.appendChild(grid);
 
+  const baselineY = yValue(baselineValue);
+  if (baselineY >= plotTop - 0.5 && baselineY <= splitY + 0.5) {
+    dom.chart.appendChild(
+      svgEl("line", {
+        x1: margin.left,
+        x2: margin.left + plotWidth,
+        y1: baselineY,
+        y2: baselineY,
+        class: "chart-baseline",
+      })
+    );
+  }
+
   visibleSeries.forEach((series) => {
-    let path = "";
-    let started = false;
-    (series.values || []).forEach((value, index) => {
-      if (value == null || !Number.isFinite(value)) {
-        started = false;
-        return;
-      }
-      const command = started ? "L" : "M";
-      path += `${command}${xAt(index).toFixed(2)},${yValue(value).toFixed(2)}`;
-      started = true;
-    });
-    if (!path) return;
-    const line = svgEl("path", {
-      d: path,
-      class: "chart-series",
-      stroke: seriesColor(series),
-      fill: "none",
-      "pointer-events": "none",
-    });
-    line.appendChild(svgEl("title", {}, series.name));
-    dom.chart.appendChild(line);
+    const color = seriesColor(series);
+    const negativeColor = mixHexColors(color, "#ffffff", 0.45);
+    const paths = splitCumulativePaths(
+      series.values,
+      xAt,
+      yValue,
+      baselineValue
+    );
+    if (paths.positive) {
+      const positive = svgEl("path", {
+        d: paths.positive,
+        class: "chart-series chart-series-positive",
+        stroke: color,
+        fill: "none",
+        "pointer-events": "none",
+      });
+      positive.appendChild(svgEl("title", {}, series.name));
+      dom.chart.appendChild(positive);
+    }
+    if (paths.negative) {
+      const negative = svgEl("path", {
+        d: paths.negative,
+        class: "chart-series chart-series-negative",
+        stroke: negativeColor,
+        fill: "none",
+        "pointer-events": "none",
+      });
+      negative.appendChild(svgEl("title", {}, `${series.name} (below $10,000)`));
+      dom.chart.appendChild(negative);
+    }
   });
 
   visibleSeries.forEach((series) => {

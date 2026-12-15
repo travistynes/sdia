@@ -47,8 +47,9 @@ Basket Lab lets you:
   presets.
 - Keep the range toolbar pinned beneath the app header while scrolling; the
   index-basket sidebar remains pinned below the toolbar on wide screens.
-- Compare cumulative performance on a **growth-of-$10,000** chart; summary cards
-  and tooltips also show percent returns.
+- Compare cumulative performance on a **growth-of-$10,000** chart; line segments
+  below $10,000 use a lighter shade and a dashed line marks break-even. Summary
+  cards and tooltips also show percent returns.
 - Review a drawdown area plot drawn in the lower region of the same chart as the
   cumulative comparison lines, sharing one x-axis. It uses each strategy's actual
   portfolio value history, has a dollar y-axis for the upper region and a

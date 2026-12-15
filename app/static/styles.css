@@ -2779,6 +2779,14 @@ select:disabled {
   stroke: var(--grid-strong);
 }
 
+.chart-baseline {
+  stroke: var(--axis);
+  stroke-opacity: 0.45;
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  shape-rendering: crispEdges;
+}
+
 .chart-axis-text {
   fill: var(--axis);
   font-family: var(--mono);
