@@ -885,7 +885,6 @@ function bindEvents() {
 
   dom.clearTickers.addEventListener("click", () => {
     if (!state.editor || state.editor.tickers.length === 0) return;
-    if (!confirm("Remove every constituent from this basket?")) return;
     state.editor.tickers = [];
     renderSelectedList();
     renderSearchResults();
@@ -1221,7 +1220,6 @@ async function duplicateBasket(basketId) {
 async function deleteBasket(basketId) {
   const basket = state.baskets.find((item) => item.id === basketId);
   if (!basket) return;
-  if (!confirm(`Delete “${basket.name}”? This cannot be undone.`)) return;
   try {
     await api(`/api/baskets/${encodeURIComponent(basketId)}`, { method: "DELETE" });
     state.baskets = state.baskets.filter((item) => item.id !== basketId);
@@ -1718,6 +1716,10 @@ function renderConstituentDetail(series, metrics, constituents, result) {
         item.first_date && item.last_date
           ? `Return from ${formatDate(item.first_date)} to ${formatDate(item.last_date)}`
           : "Return over the available period";
+      const createLabel =
+        item.name && item.name.trim().toLowerCase() !== item.ticker.toLowerCase()
+          ? `${item.name} (${item.ticker})`
+          : item.ticker;
       return `
         <tr
           class="constituent-row${excluded ? " is-excluded" : ""}"
@@ -1761,6 +1763,17 @@ function renderConstituentDetail(series, metrics, constituents, result) {
               ? '<span class="muted">n/a</span>'
               : fmtPct(item.cagr_pct)
           }</td>
+          <td class="constituent-action">
+            <button
+              type="button"
+              class="constituent-add"
+              data-add-constituent-basket
+              data-ticker="${escapeHtml(item.ticker)}"
+              data-company="${escapeHtml(item.name || "")}"
+              aria-label="Create a single-stock basket for ${escapeHtml(createLabel)}"
+              title="Create a single-stock basket for ${escapeHtml(createLabel)}"
+            >+</button>
+          </td>
         </tr>`;
     })
     .join("");
@@ -1780,6 +1793,9 @@ function renderConstituentDetail(series, metrics, constituents, result) {
                     <th scope="col">Constituent</th>
                     <th scope="col" class="num">Return</th>
                     <th scope="col" class="num">CAGR</th>
+                    <th scope="col" class="constituent-action-head">
+                      <span class="sr-only">Create basket</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>${constituentRows}</tbody>
@@ -1931,10 +1947,54 @@ function onMetricsTableClick(event) {
     toggleMetricsRow(expandButton.dataset.expandSeries);
     return;
   }
+  const addButton = event.target.closest("button[data-add-constituent-basket]");
+  if (addButton) {
+    createSingleConstituentBasket(addButton);
+    return;
+  }
   if (event.target.closest("select, button, input, label, a")) return;
   const row = event.target.closest("tr[data-series-id]");
   if (!row || !row.classList.contains("is-expandable")) return;
   toggleMetricsRow(row.dataset.seriesId);
+}
+
+async function createSingleConstituentBasket(button) {
+  if (state.activeIds.size >= MAX_COMPARE) {
+    toast(
+      `Compare at most ${MAX_COMPARE} baskets at once. Deselect a basket before creating another.`
+    );
+    return;
+  }
+  const ticker = (button.dataset.ticker || "").trim().toUpperCase();
+  const company = (button.dataset.company || "").trim();
+  if (!ticker) return;
+  const name =
+    company && company.toLowerCase() !== ticker.toLowerCase()
+      ? `${company} (${ticker})`
+      : ticker;
+
+  button.disabled = true;
+  try {
+    const saved = await api("/api/baskets", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        weighting: "equal",
+        rebalance: "quarterly",
+        tickers: [{ ticker, weight: 1, excluded: false }],
+      }),
+    });
+    state.baskets.push(saved);
+    state.activeIds.add(saved.id);
+    state.hiddenIds.delete(saved.id);
+    renderBasketList();
+    persistSelection();
+    toast(`Created and selected “${saved.name}”.`);
+    await refresh();
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, true);
+  }
 }
 
 function displayValueFromRatio(ratio, mode) {
@@ -3200,11 +3260,6 @@ function addAllInSector() {
     toast("Every company in the current sector filter is already selected.");
     return;
   }
-  const scope = state.editor.sector
-    ? `all ${additions.length} remaining companies in “${state.editor.sector}”`
-    : `all ${additions.length} remaining companies in every sector`;
-  if (!confirm(`Add ${scope} to this basket?`)) return;
-
   additions.forEach((meta) => {
     state.editor.tickers.push({
       ticker: meta.ticker,
@@ -3480,7 +3535,6 @@ async function saveEditor(event) {
 
 async function deleteEditorBasket() {
   if (!state.editor || !state.editor.id) return;
-  if (!confirm(`Delete “${state.editor.name}”? This cannot be undone.`)) return;
   const basketId = state.editor.id;
   const name = state.editor.name;
   try {

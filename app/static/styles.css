@@ -3581,6 +3581,18 @@ select:disabled {
   width: 76px;
 }
 
+.metrics-table .constituent-table th:nth-child(4),
+.metrics-table .constituent-table td:nth-child(4) {
+  width: 24px;
+}
+
+.metrics-table .constituent-table th.constituent-action-head,
+.metrics-table .constituent-table td.constituent-action {
+  padding-left: 1px;
+  padding-right: 1px;
+  text-align: center;
+}
+
 .metrics-table .constituent-table th {
   position: sticky;
   top: 0;
@@ -3640,6 +3652,37 @@ select:disabled {
 
 .constituent-main .toggle {
   margin-right: 1px;
+}
+
+.constituent-add {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0 0 1px;
+  border: 1px solid rgba(79, 140, 255, 0.35);
+  border-radius: 4px;
+  background: rgba(79, 140, 255, 0.08);
+  color: var(--accent-strong);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.constituent-add:hover {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.18);
+  color: var(--ink);
+}
+
+.constituent-add:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
 
 .constituent-row.is-excluded .constituent-ticker,

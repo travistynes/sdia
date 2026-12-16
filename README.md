@@ -33,6 +33,9 @@ Basket Lab lets you:
   selector or strategy-specific UI.
 - Exclude individual holdings with a toggle, or duplicate a basket to compare it
   with and without a name.
+- Use the **+** button beside any constituent in an expanded basket to create a
+  single-stock basket named **Company (Ticker)**; the new basket is selected
+  automatically.
 - Add every company in the current sector filter in one click; when the filter is
   "All sectors", this selects all constituents in the database.
 - Pick a start/end date; the calendar can select today even if stored market data
