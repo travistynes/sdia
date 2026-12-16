@@ -58,7 +58,7 @@ def compare_body(
 def test_index_page_is_served(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert "Basket Lab" in response.text
+    assert "SDIA" in response.text
     assert "/static/app.js" in response.text
 
 

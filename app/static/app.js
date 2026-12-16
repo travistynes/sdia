@@ -417,7 +417,7 @@ function applyDatabaseStatus(status) {
   } else {
     dom.datasetBadge.textContent = `${status.database || "stocks.sqlite"} · not built`;
     dom.datasetBadge.title =
-      status.error || "Build stocks.sqlite to use Basket Lab.";
+      status.error || "Build stocks.sqlite to use SDIA.";
     dom.rangeNote.textContent = "No database yet";
   }
   updateDbActionButton();
@@ -456,7 +456,7 @@ function showDatabaseUnavailable(status) {
     dom.databaseEmptyError.hidden = true;
   }
   dom.datasetBadge.textContent = `${status.database || "stocks.sqlite"} · not built`;
-  dom.datasetBadge.title = status.error || "Build stocks.sqlite to use Basket Lab.";
+  dom.datasetBadge.title = status.error || "Build stocks.sqlite to use SDIA.";
   dom.rangeNote.textContent = "No database yet";
   setControlsEnabled(false);
   updateDbActionButton();

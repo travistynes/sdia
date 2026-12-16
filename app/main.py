@@ -1,4 +1,4 @@
-"""Basket Lab FastAPI application."""
+"""SDIA FastAPI application."""
 
 from __future__ import annotations
 
@@ -208,11 +208,11 @@ def create_app(
     initial_db, initial_db_error = load_database()
 
     app = FastAPI(
-        title="Basket Lab",
+        title="SDIA",
         version="1.0.0",
         description=(
             "Custom index baskets from stocks.sqlite with adjusted-close "
-            "cumulative return comparisons and pluggable investment strategies."
+            "cumulative return comparisons."
         ),
     )
     app.state.db = initial_db
